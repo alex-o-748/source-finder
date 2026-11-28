@@ -175,22 +175,48 @@ export async function computeClaimHints(claim: Claim, page: PageInput, deps: Com
   }
 }
 
-/** Every claim in the page, one after another: the Archive is a shared, donated service. */
-export async function computePageHints(page: PageInput, deps: ComputeDeps, now = () => new Date()): Promise<PageHints> {
-  const claims = extractClaims(page.wikitext);
+/**
+ * Hints for the page's claims, one after another (the Archive is a shared,
+ * donated service).
+ *
+ * `only` limits them to the claims a caller will ask about (for Citation
+ * Hunt, those its snippets show). `reuse` is the page as stored before: a
+ * claim it already holds at the same revision and pipeline version, without
+ * an error, is kept as it is instead of searched again.
+ */
+export async function computePageHints(
+  page: PageInput,
+  deps: ComputeDeps,
+  opts: { only?: (prose: string) => boolean; reuse?: PageHints | null } = {},
+  now = () => new Date(),
+): Promise<{ hints: PageHints; computed: number }> {
+  const claims = extractClaims(page.wikitext).filter((c) => !opts.only || opts.only(claimProse(c.claim)));
+  const reuse = opts.reuse;
+  const kept = new Map<string, ClaimHints>();
+  if (reuse && reuse.version === PIPELINE_VERSION && reuse.revId === page.revId) {
+    for (const c of reuse.claims) if (c.status !== "error") kept.set(c.claim, c);
+  }
   const out: ClaimHints[] = [];
+  let computed = 0;
   for (const claim of claims) {
-    const hints = await computeClaimHints(claim, page, deps);
+    const old = kept.get(claimProse(claim.claim));
+    const hints = old ?? (await computeClaimHints(claim, page, deps));
+    if (!old) {
+      computed++;
+      deps.onClaim?.(out.length + 1, claims.length, hints);
+    }
     out.push(hints);
-    deps.onClaim?.(out.length, claims.length, hints);
   }
   return {
-    version: PIPELINE_VERSION,
-    wiki: page.wiki,
-    pageId: page.pageId,
-    title: page.title,
-    revId: page.revId,
-    computedAt: now().toISOString(),
-    claims: out,
+    hints: {
+      version: PIPELINE_VERSION,
+      wiki: page.wiki,
+      pageId: page.pageId,
+      title: page.title,
+      revId: page.revId,
+      computedAt: computed || !reuse ? now().toISOString() : reuse.computedAt,
+      claims: out,
+    },
+    computed,
   };
 }

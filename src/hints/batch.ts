@@ -9,12 +9,13 @@
  *   node dist/hints/batch.js --search 'incategory:"All articles with unsourced statements" articletopic:military-and-warfare' --limit 50 --random
  *
  * `--citationhunt` reads Citation Hunt's snippet dump (src/hints/snippets.ts)
- * and computes the articles in it, recording which of its snippet ids each
- * claim belongs to, so the API can be asked by snippet id.
+ * and computes only the claims its snippets show (`--limit` counts snippets),
+ * recording which snippet ids each claim belongs to, so the API can be asked
+ * by snippet id. With titles or a search, every claim in the article is.
  *
- * An article already stored at the same revision, by the same pipeline
- * version and with no failed claim, is skipped (`--force` recomputes it); its
- * snippet ids are still brought up to date from the dump.
+ * A claim already stored at the article's current revision, by the same
+ * pipeline version and without an error, is kept, not searched again
+ * (`--force` recomputes it); snippet ids are brought up to date regardless.
  * Articles run one after another: the Internet Archive and the model provider
  * are shared services, and each claim takes a minute or so anyway.
  */
@@ -142,33 +143,41 @@ export async function runBatch(
       continue;
     }
     const stored = await opts.store.get(page.wiki, page.pageId);
-    if (!opts.force && stored && upToDate(stored, page)) {
-      if (t.snippets && linkSnippets(stored, t.snippets)) await opts.store.put(stored);
+    const texts = t.snippets?.map((sn) => htmlToText(sn.snippet));
+    const started = Date.now();
+    const { hints, computed } = await computePageHints(
+      page,
+      {
+        chat: client,
+        onClaim: (done, total, c) => {
+          const what =
+            c.status === "error"
+              ? `failed: ${c.error}`
+              : c.status === "no_leads"
+                ? "no books to check"
+                : c.books.length
+                  ? `${c.books[0].verdict}: ${c.books[0].title} — "${c.books[0].quote}"`
+                  : `${c.checked} checked, none states it`;
+          log(`${head} claim ${done}/${total}: ${what}`);
+        },
+      },
+      {
+        ...(texts && { only: (prose: string) => texts.some((text) => textShowsClaim(text, prose)) }),
+        reuse: opts.force ? null : stored,
+      },
+    );
+    const linked = t.snippets ? linkSnippets(hints, t.snippets) : false;
+    if (t.snippets) {
+      const ids = new Set(hints.claims.flatMap((c) => c.snippets ?? []));
+      const unmatched = t.snippets.filter((sn) => !ids.has(sn.id));
+      totals.snippets += t.snippets.length - unmatched.length;
+      if (unmatched.length) log(`${head}: ${unmatched.length} of ${t.snippets.length} snippet(s) match no claim`);
+    }
+    if (!computed && stored && hints.claims.length === stored.claims.length) {
+      if (linked) await opts.store.put(hints);
       log(`${head}: up to date`);
       totals.skipped++;
       continue;
-    }
-    const started = Date.now();
-    const hints = await computePageHints(page, {
-      chat: client,
-      onClaim: (done, total, c) => {
-        const what =
-          c.status === "error"
-            ? `failed: ${c.error}`
-            : c.status === "no_leads"
-              ? "no books to check"
-              : c.books.length
-                ? `${c.books[0].verdict}: ${c.books[0].title} — "${c.books[0].quote}"`
-                : `${c.checked} checked, none states it`;
-        log(`${head} claim ${done}/${total}: ${what}`);
-      },
-    });
-    if (t.snippets) {
-      linkSnippets(hints, t.snippets);
-      const linked = new Set(hints.claims.flatMap((c) => c.snippets ?? []));
-      const unmatched = t.snippets.filter((s) => !linked.has(s.id));
-      totals.snippets += t.snippets.length - unmatched.length;
-      if (unmatched.length) log(`${head}: ${unmatched.length} of ${t.snippets.length} snippet(s) match no claim`);
     }
     await opts.store.put(hints);
     const books = hints.claims.filter((c) => c.books.length).length;
@@ -227,13 +236,15 @@ async function main(): Promise<void> {
   const dump = values.snippets ?? (values.citationhunt ? CITATION_HUNT_DUMP(wiki) : undefined);
   if (dump) {
     const { snippets, skipped } = parseDump(await readDump(dump));
-    const pages = [...byPage(snippets)].map(([pageId, list]) => ({ pageId, snippets: list }));
     console.log(
-      `${dump}: ${snippets.length} snippet(s) in ${pages.length} article(s)` +
+      `${dump}: ${snippets.length} snippet(s) in ${byPage(snippets).size} article(s)` +
         (skipped ? `, ${skipped} line(s) unreadable` : ""),
     );
-    const chosen = values.random ? shuffle(pages) : pages;
-    targets.push(...(limit ? chosen.slice(0, limit) : chosen));
+    // --limit counts snippets: that many, at random with --random, grouped by article.
+    const chosen = (values.random ? shuffle(snippets) : snippets).slice(0, limit ?? snippets.length);
+    const picked = [...byPage(chosen)].map(([pageId, list]) => ({ pageId, snippets: list }));
+    if (limit) console.log(`${chosen.length} snippet(s) chosen, in ${picked.length} article(s)`);
+    targets.push(...picked);
   }
   if (!targets.length) {
     console.error(`arguments received: ${JSON.stringify(process.argv.slice(2))}`);

@@ -240,3 +240,34 @@ test("the API finds a claim by snippet id, and falls back to the text", async ()
   assert.equal((fallback.body as { claims: unknown[] }).claims.length, 1);
   assert.equal((await handleRequest("GET", "/v1/hints?wiki=en&page_id=19399&snippet=<x>", store)).status, 400);
 });
+
+// --- Only the claims Citation Hunt shows, reusing what is stored ------------
+
+import { computePageHints } from "../src/hints/compute.js";
+
+const MAD_PAGE = { wiki: "en", pageId: 19399, title: "Mad (magazine)", revId: 1000, wikitext: WIKITEXT };
+const offline = async (): Promise<never> => {
+  throw new Error("offline test");
+};
+const noModel = { chat: { chat: offline }, archive: { fullTextSearch: offline, metadata: offline, catalogue: offline } };
+
+test("only the claims a snippet shows are kept, and stored ones are not searched again", async () => {
+  const texts = [htmlToText(SNIPPET_HTML)];
+  const { hints, computed } = await computePageHints(MAD_PAGE, noModel, {
+    only: (prose) => texts.some((t) => textShowsClaim(t, prose)),
+    reuse: PAGE,
+  });
+  assert.equal(computed, 0);
+  assert.deepEqual(hints.claims.map((c) => c.claim), ["Another publisher's comic was Trash (1978)"]);
+  assert.equal(hints.claims[0].books.length, 1);
+  assert.equal(hints.computedAt, PAGE.computedAt);
+});
+
+test("a stored claim is not reused after an edit or a failure", async () => {
+  const only = (prose: string) => prose.startsWith("Another publisher");
+  const edited = await computePageHints({ ...MAD_PAGE, revId: 1001 }, noModel, { only, reuse: PAGE });
+  assert.equal(edited.computed, 1);
+  const failed = { ...PAGE, claims: [{ ...PAGE.claims[0], status: "error" as const }] };
+  const retried = await computePageHints(MAD_PAGE, noModel, { only, reuse: failed });
+  assert.equal(retried.computed, 1);
+});
