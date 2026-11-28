@@ -320,3 +320,12 @@ test("a stored claim is not reused after an edit or a failure", async () => {
   const retried = await computePageHints(MAD_PAGE, noModel, { only, reuse: failed });
   assert.equal(retried.computed, 1);
 });
+
+test("an entity in the claim's wikitext matches the character the snippet shows", () => {
+  // List of military operations on the Eastern Front of World War II, in Citation Hunt's dump.
+  const prose = claimProse("''[[Operation Hubertus|Hubertus]]'' (1942) {{flagicon|Germany|Nazi}} &mdash; attack against [[Stalingrad]]");
+  assert.equal(prose, "Hubertus (1942) — attack against Stalingrad");
+  const snippet = '<ul><li><i>Hubertus</i> (1942) <span><img alt="Germany"></span> — attack against Stalingrad<sup>[citation needed]</sup></li></ul>';
+  assert.ok(textShowsClaim(htmlToText(snippet), prose));
+  assert.equal(htmlToText("a&nbsp;&ndash;&#8212;&#x2014;&bogus;"), "a –——&bogus;");
+});
