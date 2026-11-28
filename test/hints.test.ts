@@ -185,3 +185,58 @@ test("a page is recomputed after an edit, a pipeline change or a failed claim", 
   assert.equal(upToDate(failed, input), false);
   assert.equal(upToDate(null, input), false);
 });
+
+// --- Citation Hunt's dump -------------------------------------------------
+
+import { gzipSync } from "node:zlib";
+import { writeFile } from "node:fs/promises";
+import { byPage, parseDump, readDump } from "../src/hints/snippets.js";
+import { linkSnippets } from "../src/hints/batch.js";
+
+const DUMP_LINES = [
+  JSON.stringify({ id: "914c4d65", page_id: 19399, title: "Mad (magazine)", section: "Other_satiric-comics_magazines", snippet: SNIPPET_HTML, oldest_template_date: "2013-12-01 00:00:00" }),
+  JSON.stringify({ id: "0badc0de", page_id: 19399, title: "Mad (magazine)", section: null, snippet: "<p>Something nobody tagged here.</p>", oldest_template_date: null }),
+  "not json",
+  JSON.stringify({ id: "abc", page_id: "x", snippet: "<p>no page</p>" }),
+  JSON.stringify({ id: "12345678", page_id: 42, title: "Other", section: "", snippet: "<p>Other text.</p>", oldest_template_date: null }),
+];
+
+test("the dump is read gzipped or plain, and bad lines are counted, not fatal", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "chdump-"));
+  try {
+    const gz = join(dir, "citationhunt_en.jsonl.gz");
+    await writeFile(gz, gzipSync(DUMP_LINES.join("\n") + "\n"));
+    const { snippets, skipped } = parseDump(await readDump(gz));
+    assert.equal(snippets.length, 3);
+    assert.equal(skipped, 2);
+    assert.equal(snippets[0].section, "Other_satiric-comics_magazines");
+    assert.equal(snippets[2].section, null);
+    assert.deepEqual([...byPage(snippets).keys()], [19399, 42]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("each claim records the Citation Hunt snippets that show it", () => {
+  const { snippets } = parseDump(DUMP_LINES.join("\n"));
+  const page: PageHints = JSON.parse(JSON.stringify(PAGE));
+  assert.equal(linkSnippets(page, byPage(snippets).get(19399)!), true);
+  assert.deepEqual(page.claims[0].snippets, ["914c4d65"]);
+  assert.deepEqual(page.claims[1].snippets, []);
+  assert.equal(linkSnippets(page, byPage(snippets).get(19399)!), false, "nothing changes the second time");
+});
+
+test("the API finds a claim by snippet id, and falls back to the text", async () => {
+  const store = memoryStore();
+  const page: PageHints = JSON.parse(JSON.stringify(PAGE));
+  page.claims[0].snippets = ["914c4d65"];
+  await store.put(page);
+  const byId = await handleRequest("GET", "/v1/hints?wiki=en&page_id=19399&snippet=914c4d65", store);
+  assert.equal((byId.body as { claims: unknown[] }).claims.length, 1);
+  const stale = await handleRequest("GET", "/v1/hints?wiki=en&page_id=19399&snippet=ffffffff", store);
+  assert.equal((stale.body as { claims: unknown[] }).claims.length, 0);
+  const q = new URLSearchParams({ wiki: "en", page_id: "19399", snippet: "ffffffff", text: SNIPPET_HTML });
+  const fallback = await handleRequest("GET", `/v1/hints?${q}`, store);
+  assert.equal((fallback.body as { claims: unknown[] }).claims.length, 1);
+  assert.equal((await handleRequest("GET", "/v1/hints?wiki=en&page_id=19399&snippet=<x>", store)).status, 400);
+});

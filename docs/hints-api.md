@@ -23,6 +23,7 @@ src/hints/
 ## The API
 
 ```
+GET https://cnfirmed.toolforge.org/v1/hints?wiki=en&page_id=21073&snippet=914c4d65
 GET https://cnfirmed.toolforge.org/v1/hints?wiki=en&page_id=21073&text=<snippet>
 ```
 
@@ -30,12 +31,17 @@ GET https://cnfirmed.toolforge.org/v1/hints?wiki=en&page_id=21073&text=<snippet>
 | --- | --- |
 | `wiki` | Language code, default `en`. |
 | `page_id` | The article's page id (Citation Hunt's `articles.page_id`). |
-| `text` | The snippet, as HTML or plain text. Optional: without it, every claim in the article is returned. |
+| `snippet` | Citation Hunt's snippet id. Optional. |
+| `text` | The snippet, as HTML or plain text. Optional. |
 
-Claims are matched by text, not by Citation Hunt's snippet id, which is a hash
-of the snippet's HTML and changes with any edit to the paragraph. A claim
-matches when its sentence is in `text`, or, for a claim of six words or more,
-when 85% of its words are.
+With neither `snippet` nor `text`, every claim in the article is returned.
+
+`snippet` finds the claims the batch job linked to that id when it read
+Citation Hunt's dump (below). The id is a hash of the snippet's HTML and
+changes with any edit to the paragraph, so for a snippet the dump has not
+caught up with, pass `text` too: when no claim is linked to the id, the text
+is matched instead. A claim matches a text when its sentence is in it, or, for
+a claim of six words or more, when 85% of its words are.
 
 **200**: the article was computed. `claims` holds the matched claims;
 `books: []` means it was looked for and nothing passed the check.
@@ -99,7 +105,24 @@ toolforge webservice buildservice start --mount=all
 curl https://cnfirmed.toolforge.org/healthz
 ```
 
-A pilot run, 10 random articles about military history with a `{{cn}}` tag:
+A run over Citation Hunt's snippets: its dump,
+`https://tools-static.wmflabs.org/citationhunt/citationhunt_<lang>.jsonl.gz`,
+is rewritten after each of its rebuilds (about every four days), one JSON
+object per line: `id`, `page_id`, `title`, `section`, `snippet` (HTML),
+`oldest_template_date`. The job reads it, computes the articles in it, and
+records on each claim which snippet ids show it.
+
+```bash
+toolforge jobs run hints --image tool-cnfirmed/tool-cnfirmed:latest --mount=all \
+  --command "batch --citationhunt --limit 10 --random"
+```
+
+Articles already stored at their current revision are skipped, and only their
+snippet ids are brought up to date, so the same command can run on a schedule
+(`--schedule`) once the pilot is labelled; drop `--limit` to work through
+everything, which takes days for the English dump.
+
+A pilot run by search instead, 10 random articles about military history with a `{{cn}}` tag:
 
 ```bash
 toolforge jobs run pilot --image tool-cnfirmed/tool-cnfirmed:latest --mount=all \
@@ -107,8 +130,9 @@ toolforge jobs run pilot --image tool-cnfirmed/tool-cnfirmed:latest --mount=all 
 toolforge jobs logs pilot
 ```
 
-`batch` takes `--title <t>` (repeatable), `--titles <file>` (one title a
-line) or `--search <CirrusSearch query> --limit <n> [--random]`. An article
+`batch` takes `--citationhunt` (or `--snippets <file|url>` for another copy
+of the dump), `--title <t>` (repeatable), `--titles <file>` (one title a
+line) or `--search <CirrusSearch query>`, with `--limit <n> [--random]`. An article
 stored at its current revision, by the current pipeline version, with no
 failed claim, is skipped; `--force` recomputes it.
 

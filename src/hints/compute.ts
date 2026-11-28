@@ -57,6 +57,8 @@ export interface ClaimHints {
   checked: number;
   /** Every book checked and its verdict: for labelling a pilot, not served by the API. */
   verdicts?: { identifier: string; title: string; verdict: ArchiveVerdict["verdict"] | null; reason: string }[];
+  /** Citation Hunt's ids of the snippets that show this claim, when the batch job read its dump. */
+  snippets?: string[];
   error?: string;
 }
 
