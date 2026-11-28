@@ -190,7 +190,7 @@ test("a page is recomputed after an edit, a pipeline change or a failed claim", 
 
 import { gzipSync } from "node:zlib";
 import { writeFile } from "node:fs/promises";
-import { byPage, parseDump, readDump } from "../src/hints/snippets.js";
+import { byPage, parseDump, readSnippets, sampler, type ChSnippet } from "../src/hints/snippets.js";
 import { linkSnippets } from "../src/hints/batch.js";
 
 const DUMP_LINES = [
@@ -201,20 +201,69 @@ const DUMP_LINES = [
   JSON.stringify({ id: "12345678", page_id: 42, title: "Other", section: "", snippet: "<p>Other text.</p>", oldest_template_date: null }),
 ];
 
-test("the dump is read gzipped or plain, and bad lines are counted, not fatal", async () => {
+test("the dump is streamed gzipped or plain, and bad lines are counted, not fatal", async () => {
   const dir = await mkdtemp(join(tmpdir(), "chdump-"));
   try {
     const gz = join(dir, "citationhunt_en.jsonl.gz");
+    const plain = join(dir, "citationhunt_en.jsonl");
     await writeFile(gz, gzipSync(DUMP_LINES.join("\n") + "\n"));
-    const { snippets, skipped } = parseDump(await readDump(gz));
-    assert.equal(snippets.length, 3);
-    assert.equal(skipped, 2);
-    assert.equal(snippets[0].section, "Other_satiric-comics_magazines");
-    assert.equal(snippets[2].section, null);
-    assert.deepEqual([...byPage(snippets).keys()], [19399, 42]);
+    await writeFile(plain, DUMP_LINES.join("\r\n")); // no final newline, CRLF
+    for (const file of [gz, plain]) {
+      const snippets: ChSnippet[] = [];
+      const stats = await readSnippets(file, (s) => snippets.push(s));
+      assert.equal(snippets.length, 3, file);
+      assert.deepEqual(
+        { read: stats.read, articles: stats.articles, skipped: stats.skipped, first: stats.firstSkipped?.trim() },
+        { read: 3, articles: 2, skipped: 2, first: "not json" },
+      );
+      assert.equal(snippets[0].section, "Other_satiric-comics_magazines");
+      assert.equal(snippets[2].section, null);
+      assert.equal(snippets[2].id, "12345678");
+      assert.deepEqual([...byPage(snippets).keys()], [19399, 42]);
+    }
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test("a dump bigger than one string can hold is still read, line by line", async () => {
+  // Many small gzip chunks, and a line split across them, in multi-byte UTF-8.
+  const dir = await mkdtemp(join(tmpdir(), "chdump-"));
+  try {
+    const gz = join(dir, "big.jsonl.gz");
+    const line = (i: number) => JSON.stringify({ id: `s${i}`, page_id: 1 + (i % 7), snippet: `<p>Ünïcödé ${"é".repeat(i % 50)} ${i}</p>` });
+    await writeFile(gz, gzipSync(Array.from({ length: 20000 }, (_, i) => line(i)).join("\n")));
+    let n = 0;
+    let lastText = "";
+    const stats = await readSnippets(gz, (s) => {
+      n++;
+      lastText = s.snippet;
+    });
+    assert.equal(n, 20000);
+    assert.equal(stats.skipped, 0);
+    assert.equal(stats.articles, 7);
+    assert.match(lastText, /19999<\/p>$/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("the sampler keeps n items, the first n or a uniform random n", () => {
+  const first = sampler<number>(3, false);
+  for (let i = 0; i < 100; i++) first.add(i);
+  assert.deepEqual(first.kept, [0, 1, 2]);
+  const all = sampler<number>(undefined, true);
+  for (let i = 0; i < 5; i++) all.add(i);
+  assert.deepEqual(all.kept, [0, 1, 2, 3, 4]);
+  // Each of 10 items should end up kept about 3/10 of the time.
+  const counts = new Array(10).fill(0);
+  for (let trial = 0; trial < 4000; trial++) {
+    const r = sampler<number>(3, true);
+    for (let i = 0; i < 10; i++) r.add(i);
+    assert.equal(new Set(r.kept).size, 3);
+    for (const x of r.kept) counts[x]++;
+  }
+  for (const c of counts) assert.ok(c > 1000 && c < 1400, `kept ${c} of 4000 times`);
 });
 
 test("each claim records the Citation Hunt snippets that show it", () => {

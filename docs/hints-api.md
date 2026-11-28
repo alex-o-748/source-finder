@@ -113,9 +113,19 @@ object per line: `id`, `page_id`, `title`, `section`, `snippet` (HTML),
 records on each claim which snippet ids show it.
 
 ```bash
-toolforge jobs run hints --image tool-cnfirmed/tool-cnfirmed:latest --mount=all \
+toolforge jobs run hints --image tool-cnfirmed/tool-cnfirmed:latest --mount=all --filelog \
   --command "batch --citationhunt --limit 10 --random"
+tail -f ~/hints.out ~/hints.err
 ```
+
+The English dump is about 170 MB gzipped and 700 MB unzipped (867,626
+snippets in 472,066 articles on 27 November 2026). It is streamed a line at
+a time, and `--limit` keeps only the snippets it picks (reservoir sampling
+with `--random`), so the read takes a few seconds and under 100 MB. Read
+whole, it is more than one JavaScript string can hold, and the job died
+before logging a line. `--filelog` writes `~/<job>.out` and `~/<job>.err`,
+which still work when `toolforge jobs logs` answers "Internal Server Error".
+Without `--limit`, every snippet is held in memory: give that job `--mem 2Gi`.
 
 Articles already stored at their current revision are skipped, and only their
 snippet ids are brought up to date, so the same command can run on a schedule

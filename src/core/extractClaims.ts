@@ -2,15 +2,46 @@ import type { Claim } from "./types.js";
 import { taggedSentenceRange } from "./wikitext.js";
 
 /**
- * Matches a {{citation needed}}-style template call, covering the redirects
- * that render as <sup class="Template-Fact"> on en.wikipedia.
+ * Template:Citation needed and its redirects on en.wikipedia (Special:
+ * WhatLinksHere, November 2026), less the "Fake…" and "Dummy…" ones, which
+ * documentation pages use to show the tag without tagging anything. Citation
+ * Hunt lists a snippet under any of them: before these were all here,
+ * snippets tagged {{Needs citations}} or {{citation required}} matched no
+ * claim.
+ */
+const CN_NAMES = [
+  "Citation needed", "Facts", "Citeneeded", "Citationneeded", "Cite needed", "Citation required", "Uncited",
+  "Cn", "Needs citation", "Reference needed", "Me-fact", "Cb", "Sourceme", "Refneeded", "Source needed",
+  "Citation missing", "Cite missing", "Proveit", "Talkfact", "Fact t", "Reference necessary", "Refnec",
+  "Source?", "Fact", "Refplease", "Reference required", "Needcite", "Needsref", "Ref?", "Citationeeded",
+  "Are you sure?", "Citesource", "Cite source", "Ref needed", "Citation requested", "Needs citations",
+  "Request citation", "Prove it", "Ctn", "Citation need", "PROV-statement", "Ciation needed", "Cit",
+  "Unsourced-inline", "Fact?", "Need Citation", "No source given", "Need-ref", "Citaiton needed",
+  "Needcitation", "Citationrequired", "Unreferenced inline", "Cita requerida", "Needs reference",
+  "Citn", "Citazione necessaria", "Cn needed", "Needs-cite", "Needs source", "Citeneed", "Need reference",
+  "Need a reference", "Ai retrieved source", "AI retrieved", "Ai-retrieved", "Citation nedded",
+];
+
+/** A name as a pattern: any case, and a space, underscore or hyphen wherever it has one. */
+function namePattern(name: string): string {
+  return name
+    .replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+    .replace(/[ _-]/g, "[ _-]?");
+}
+
+/**
+ * Matches a {{citation needed}}-style template call, by any of its names.
  *
  * Intentionally does not handle nested templates inside the parameters
  * ({{cn|reason={{foo}}}}) — rare in practice, and the match still succeeds
  * on the outer tag because we stop at the first `}}`.
  */
-const CN_REGEX =
-  /\{\{\s*(?:safesubst:|subst:)?\s*(cn|cb|fact|citation[ _-]?needed|cite[ _-]?needed|ref[ _-]?needed|needs?[ _-]citation|citation[ _-]requested|source[ _-]?needed|needs?[ _-]source|cn[ _-]needed)(?:\s*\|[^{}]*)?\s*\}\}/gi;
+const CN_REGEX = new RegExp(
+  String.raw`\{\{\s*(?:safesubst:|subst:)?\s*(` +
+    [...CN_NAMES].sort((a, b) => b.length - a.length).map(namePattern).join("|") +
+    String.raw`)\s*(?:\|[^{}]*)?\}\}`,
+  "gi",
+);
 
 /** Matches MediaWiki section headings: == Section ==, === Subsection ===, etc. */
 const HEADING_REGEX = /^(={2,6})\s*([^=\n][^\n]*?)\s*\1\s*$/gm;

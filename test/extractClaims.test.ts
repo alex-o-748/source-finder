@@ -116,3 +116,29 @@ test("a claim keeps the italics that open it", () => {
   const [claim] = extractClaims("It sailed north. ''Shasta'' conducted these operations in a storm.{{cn|date=May 2024}}");
   assert.equal(claim.claim, "''Shasta'' conducted these operations in a storm.");
 });
+
+test("every redirect of {{citation needed}} is a tag, and other templates are not", () => {
+  const tagged = [
+    "{{Needs citations|date=November 2025}}",
+    "{{citation required|date=November 2022}}",
+    "{{Fact?}}",
+    "{{CitationNeeded}}",
+    "{{ cn }}",
+    "{{subst:Reference needed|date=May 2020}}",
+  ];
+  for (const tag of tagged) {
+    const claims = extractClaims(`Before. The hall stood near the altar.${tag} After.`);
+    assert.equal(claims.length, 1, tag);
+    assert.equal(claims[0].claim, "The hall stood near the altar.", tag);
+  }
+  for (const other of ["{{Cite web|url=x}}", "{{cn-span|text=x}}", "{{Fake citation needed}}", "{{Citation|title=x}}", "{{Facts and figures}}"]) {
+    assert.equal(extractClaims(`It stood.${other} After.`).length, 0, other);
+  }
+});
+
+test("a claim after a heading and an image starts at its own first word", () => {
+  const text =
+    "Intro.\n\n==History==\n[[File:Ansicht Japare Java.jpg|thumb|200px|Jepara city views around the year 1650]]\n" +
+    "People believed to have come from South Yunnan migrated into the northern tip of [[Java]].{{citation needed|date=January 2013}}";
+  assert.equal(extractClaims(text)[0].claim, "People believed to have come from South Yunnan migrated into the northern tip of [[Java]].");
+});

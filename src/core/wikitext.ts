@@ -323,8 +323,26 @@ function maskNonProse(text: string): string {
   for (const m of text.matchAll(/\[\[(?:File|Image):[^\]]*(?:\[\[[^\]]*\]\][^\]]*)*\]\]/gi)) {
     blank(m.index, m.index + m[0].length);
   }
+  // A heading with no blank line after it shares the paragraph of the text
+  // under it; without this the claim began "== History ==", or, past a file
+  // link, inside the link's caption ("jpg|thumb|200px|…").
+  for (const m of text.matchAll(/^={2,6}[^\n]*={2,6}[ \t]*$/gm)) blank(m.index, m.index + m[0].length);
   return out.join("");
 }
+
+/** Line breaks that start or end a list item: a sentence never runs across one. */
+function listBreaks(text: string): Set<number> {
+  const breaks = new Set<number>();
+  const isItem = (lineStart: number) => /[*#:;]/.test(text[lineStart] ?? "");
+  for (let i = text.indexOf("\n"); i !== -1; i = text.indexOf("\n", i + 1)) {
+    const prevStart = text.lastIndexOf("\n", i - 1) + 1;
+    if (isItem(i + 1) || isItem(prevStart)) breaks.add(i);
+  }
+  return breaks;
+}
+
+/** Closing quotes and brackets that may sit between a full stop and what follows it. */
+const CLOSERS = /["”’')\]]/;
 
 /** True when the terminator at `i` of masked prose ends a sentence. */
 function endsSentence(masked: string, i: number): boolean {
@@ -360,17 +378,27 @@ function endsSentence(masked: string, i: number): boolean {
  */
 export function taggedSentenceRange(wikitext: string, tagStart: number, tagEnd: number): Range {
   const para = paragraphRangeAt(wikitext, tagStart);
-  const masked = maskNonProse(wikitext.slice(para.start, para.end));
+  const text = wikitext.slice(para.start, para.end);
+  const masked = maskNonProse(text);
+  const breaks = listBreaks(text);
   const ts = tagStart - para.start;
   const te = tagEnd - para.start;
 
+  // The tag's sentence ends at the full stop before it, past any closing
+  // quote: `…let them have it."{{cn}}` covers that sentence, not the next.
   let k = ts - 1;
-  while (k >= 0 && (masked[k] === MASKED || /\s/.test(masked[k]))) k--;
+  while (k >= 0 && (masked[k] === MASKED || /\s/.test(masked[k]) || CLOSERS.test(masked[k]))) k--;
   let end = masked.length;
   if (k >= 0 && (/[.!?]/.test(masked[k]) || HARD_TERMINATORS.includes(masked[k]))) {
     end = k;
   } else {
+    k = ts - 1;
+    while (k >= 0 && (masked[k] === MASKED || /\s/.test(masked[k]))) k--;
     for (let i = te; i < masked.length; i++) {
+      if (breaks.has(i)) {
+        end = i - 1;
+        break;
+      }
       if (endsSentence(masked, i)) {
         end = i;
         break;
@@ -378,16 +406,26 @@ export function taggedSentenceRange(wikitext: string, tagStart: number, tagEnd: 
     }
   }
   let tail = Math.min(end + 1, masked.length);
-  while (tail < masked.length && /[\u0000\s"”’')\]]/.test(masked[tail])) tail++;
+  while (tail < masked.length && !breaks.has(tail) && /[\u0000\s"”’')\]]/.test(masked[tail])) tail++;
 
+  // The sentence before ends earlier than the run of stops and quotes this
+  // one ends with (`…"Ezra says...".`).
+  let from = Math.min(k, end);
+  while (from > 0 && /[.!?"”’')\]]/.test(masked[from - 1])) from--;
   let start = 0;
-  for (let i = Math.min(k, end) - 1; i >= 0; i--) {
-    if (endsSentence(masked, i)) {
+  for (let i = from - 1; i >= 0; i--) {
+    if (breaks.has(i) || endsSentence(masked, i)) {
       start = i + 1;
       break;
     }
   }
-  while (start < ts && /[\u0000\s"”’')\]]/.test(masked[start])) start++;
+  for (;;) {
+    while (start < ts && /[\u0000\s"”’')\]]/.test(masked[start])) start++;
+    // A list item's marker is not part of its text.
+    const lineStart = start === 0 || masked[start - 1] === "\n";
+    if (!(lineStart && start < ts && /[*#:;]/.test(masked[start]))) break;
+    while (start < ts && /[*#:;]/.test(masked[start])) start++;
+  }
   return { start: para.start + start, end: para.start + tail };
 }
 

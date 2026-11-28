@@ -27,7 +27,7 @@ import { mwApi } from "../core/mediawiki.js";
 import { defaultChatClient } from "./chat.js";
 import { computePageHints, PIPELINE_VERSION, type PageHints, type PageInput } from "./compute.js";
 import { htmlToText, textShowsClaim } from "./match.js";
-import { byPage, CITATION_HUNT_DUMP, parseDump, readDump, type ChSnippet } from "./snippets.js";
+import { byPage, CITATION_HUNT_DUMP, readSnippets, sampler, type ChSnippet } from "./snippets.js";
 import { defaultHintsDir, fileStore, type HintStore } from "./store.js";
 
 interface RevisionsResponse {
@@ -235,13 +235,16 @@ async function main(): Promise<void> {
   }
   const dump = values.snippets ?? (values.citationhunt ? CITATION_HUNT_DUMP(wiki) : undefined);
   if (dump) {
-    const { snippets, skipped } = parseDump(await readDump(dump));
+    // --limit counts snippets: that many, at random with --random, grouped by
+    // article. The dump is streamed; only the chosen snippets are kept.
+    const pick = sampler<ChSnippet>(limit, values.random!);
+    console.log(`reading ${dump}`);
+    const stats = await readSnippets(dump, (s) => pick.add(s));
     console.log(
-      `${dump}: ${snippets.length} snippet(s) in ${byPage(snippets).size} article(s)` +
-        (skipped ? `, ${skipped} line(s) unreadable` : ""),
+      `${dump}: ${stats.read} snippet(s) in ${stats.articles} article(s)` +
+        (stats.skipped ? `, ${stats.skipped} line(s) unreadable; the first: ${stats.firstSkipped}` : ""),
     );
-    // --limit counts snippets: that many, at random with --random, grouped by article.
-    const chosen = (values.random ? shuffle(snippets) : snippets).slice(0, limit ?? snippets.length);
+    const chosen = values.random ? shuffle(pick.kept) : pick.kept;
     const picked = [...byPage(chosen)].map(([pageId, list]) => ({ pageId, snippets: list }));
     if (limit) console.log(`${chosen.length} snippet(s) chosen, in ${picked.length} article(s)`);
     targets.push(...picked);
