@@ -97,3 +97,58 @@ test("the previous sentence's {{cn}} tag is not part of the next claim", () => {
   );
   assert.equal(claims[1].context, "The tower opened in 1889. It was popular.");
 });
+
+test("a ? or . inside a citation before the claim does not start the claim", () => {
+  const text =
+    "== Overview ==\n" +
+    "It had a film projector.<ref>{{cite journal |title=Newspaper Printed On Plane In Flight |url=https://books.google.com/books?id=IikDAAAAMBAJ&pg=PA43 |date=March 1935}}</ref> In a first in aviation the aircraft was equipped with a folding ladder.{{Citation needed|date=May 2024}}";
+  const [claim] = extractClaims(text);
+  assert.equal(claim.claim, "In a first in aviation the aircraft was equipped with a folding ladder.");
+});
+
+test("a tag in mid-sentence still ends the claim at the tag", () => {
+  const text = "First sentence. Another publisher's comic was ''Trash'' (1978){{citation needed|date=December 2013}} featured a blurb.";
+  const [claim] = extractClaims(text);
+  assert.equal(claim.claim, "Another publisher's comic was ''Trash'' (1978)");
+});
+
+test("a claim keeps the italics that open it", () => {
+  const [claim] = extractClaims("It sailed north. ''Shasta'' conducted these operations in a storm.{{cn|date=May 2024}}");
+  assert.equal(claim.claim, "''Shasta'' conducted these operations in a storm.");
+});
+
+test("every redirect of {{citation needed}} is a tag, and other templates are not", () => {
+  const tagged = [
+    "{{Needs citations|date=November 2025}}",
+    "{{citation required|date=November 2022}}",
+    "{{Fact?}}",
+    "{{CitationNeeded}}",
+    "{{ cn }}",
+    "{{subst:Reference needed|date=May 2020}}",
+  ];
+  for (const tag of tagged) {
+    const claims = extractClaims(`Before. The hall stood near the altar.${tag} After.`);
+    assert.equal(claims.length, 1, tag);
+    assert.equal(claims[0].claim, "The hall stood near the altar.", tag);
+  }
+  for (const other of ["{{Cite web|url=x}}", "{{cn-span|text=x}}", "{{Fake citation needed}}", "{{Citation|title=x}}", "{{Facts and figures}}"]) {
+    assert.equal(extractClaims(`It stood.${other} After.`).length, 0, other);
+  }
+});
+
+test("a claim after a heading and an image starts at its own first word", () => {
+  const text =
+    "Intro.\n\n==History==\n[[File:Ansicht Japare Java.jpg|thumb|200px|Jepara city views around the year 1650]]\n" +
+    "People believed to have come from South Yunnan migrated into the northern tip of [[Java]].{{citation needed|date=January 2013}}";
+  assert.equal(extractClaims(text)[0].claim, "People believed to have come from South Yunnan migrated into the northern tip of [[Java]].");
+});
+
+test("the dates of a life do not end its sentence", () => {
+  // June 1911, in Citation Hunt's dump.
+  const text =
+    "*'''Born:'''\n**[[Bernard Herrmann]], American film composer; in [[New York City]] (d. 1975).{{citation needed|date=July 2024}}\n" +
+    "**A painter (b. 1840, fl. 1860–1880, c. 1900).{{cn}}";
+  const claims = extractClaims(text);
+  assert.equal(claims[0].claim, "[[Bernard Herrmann]], American film composer; in [[New York City]] (d. 1975).");
+  assert.equal(claims[1].claim, "A painter (b. 1840, fl. 1860–1880, c. 1900).");
+});

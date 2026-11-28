@@ -1518,7 +1518,7 @@
   var HARD_TERMINATORS = '。！？؟۔।॥';
   var ABBREVIATIONS = {};
   ('mr mrs ms dr prof st jr sr vs etc ca approx no nos fig figs vol vols ' +
-   'pp ed eds inc ltd co corp cf al dept univ mt est ave rd').split(' ')
+   'pp ed eds inc ltd co corp cf al dept univ mt est ave rd b d c fl').split(' ')
     .forEach(function (w) { ABBREVIATIONS[w] = true; });
 
   function endsAbbreviation(text, dot) {
@@ -1633,7 +1633,20 @@
     }
     var file = /\[\[(?:File|Image):[^\]]*(?:\[\[[^\]]*\]\][^\]]*)*\]\]/gi;
     while ((m = file.exec(text))) blank(m.index, m.index + m[0].length);
+    var heading = /^={2,6}[^\n]*={2,6}[ \t]*$/gm;
+    while ((m = heading.exec(text))) blank(m.index, m.index + m[0].length);
     return out.join('');
+  }
+
+  // Line breaks that start or end a list item: a sentence never runs across one.
+  function listBreaks(text) {
+    var breaks = {};
+    function isItem(lineStart) { return /[*#:;]/.test(text.charAt(lineStart)); }
+    for (var i = text.indexOf('\n'); i !== -1; i = text.indexOf('\n', i + 1)) {
+      var prevStart = text.lastIndexOf('\n', i - 1) + 1;
+      if (isItem(i + 1) || isItem(prevStart)) breaks[i] = true;
+    }
+    return breaks;
   }
 
   function endsSentenceAt(masked, i) {
@@ -1657,26 +1670,38 @@
 
   function taggedSentenceRange(wikitext, tagStart, tagEnd) {
     var para = paragraphRangeAt(wikitext, tagStart);
-    var masked = maskNonProse(wikitext.slice(para.start, para.end));
+    var text = wikitext.slice(para.start, para.end);
+    var masked = maskNonProse(text);
+    var breaks = listBreaks(text);
     var ts = tagStart - para.start;
     var te = tagEnd - para.start;
     var k = ts - 1;
-    while (k >= 0 && (masked.charAt(k) === MASKED || /\s/.test(masked.charAt(k)))) k--;
+    while (k >= 0 && (masked.charAt(k) === MASKED || /\s/.test(masked.charAt(k)) || /["”’')\]]/.test(masked.charAt(k)))) k--;
     var end = masked.length;
     if (k >= 0 && (/[.!?]/.test(masked.charAt(k)) || HARD_TERMINATORS.indexOf(masked.charAt(k)) !== -1)) {
       end = k;
     } else {
+      k = ts - 1;
+      while (k >= 0 && (masked.charAt(k) === MASKED || /\s/.test(masked.charAt(k)))) k--;
       for (var i = te; i < masked.length; i++) {
+        if (breaks[i]) { end = i - 1; break; }
         if (endsSentenceAt(masked, i)) { end = i; break; }
       }
     }
     var tail = Math.min(end + 1, masked.length);
-    while (tail < masked.length && /[\u0000\s"”’')\]]/.test(masked.charAt(tail))) tail++;
+    while (tail < masked.length && !breaks[tail] && /[\u0000\s"”’')\]]/.test(masked.charAt(tail))) tail++;
+    var from = Math.min(k, end);
+    while (from > 0 && /[.!?"”’')\]]/.test(masked.charAt(from - 1))) from--;
     var start = 0;
-    for (var b = Math.min(k, end) - 1; b >= 0; b--) {
-      if (endsSentenceAt(masked, b)) { start = b + 1; break; }
+    for (var b = from - 1; b >= 0; b--) {
+      if (breaks[b] || endsSentenceAt(masked, b)) { start = b + 1; break; }
     }
-    while (start < ts && /[\u0000\s"”’')\]]/.test(masked.charAt(start))) start++;
+    for (;;) {
+      while (start < ts && /[\u0000\s"”’')\]]/.test(masked.charAt(start))) start++;
+      var lineStart = start === 0 || masked.charAt(start - 1) === '\n';
+      if (!(lineStart && start < ts && /[*#:;]/.test(masked.charAt(start)))) break;
+      while (start < ts && /[*#:;]/.test(masked.charAt(start))) start++;
+    }
     return { start: para.start + start, end: para.start + tail };
   }
 
