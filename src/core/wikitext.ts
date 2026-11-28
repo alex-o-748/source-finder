@@ -56,10 +56,12 @@ const HARD_TERMINATORS = "。！？؟۔।॥";
 /**
  * Words whose trailing period is part of the word. Kept short: over-splitting
  * costs a truncated claim, while under-splitting only means extra context.
+ * "b. d. c. fl." are the dates of lives ("(d. 1975)"): without them, a claim
+ * on a list of births on "June 1911" was just "1975).".
  */
 const ABBREVIATIONS = new Set(
   ("mr mrs ms dr prof st jr sr vs etc ca approx no nos fig figs vol vols " +
-    "pp ed eds inc ltd co corp cf al dept univ mt est ave rd"
+    "pp ed eds inc ltd co corp cf al dept univ mt est ave rd b d c fl"
   ).split(" "),
 );
 

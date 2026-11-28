@@ -1518,7 +1518,7 @@
   var HARD_TERMINATORS = '。！？؟۔।॥';
   var ABBREVIATIONS = {};
   ('mr mrs ms dr prof st jr sr vs etc ca approx no nos fig figs vol vols ' +
-   'pp ed eds inc ltd co corp cf al dept univ mt est ave rd').split(' ')
+   'pp ed eds inc ltd co corp cf al dept univ mt est ave rd b d c fl').split(' ')
     .forEach(function (w) { ABBREVIATIONS[w] = true; });
 
   function endsAbbreviation(text, dot) {

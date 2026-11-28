@@ -142,3 +142,13 @@ test("a claim after a heading and an image starts at its own first word", () => 
     "People believed to have come from South Yunnan migrated into the northern tip of [[Java]].{{citation needed|date=January 2013}}";
   assert.equal(extractClaims(text)[0].claim, "People believed to have come from South Yunnan migrated into the northern tip of [[Java]].");
 });
+
+test("the dates of a life do not end its sentence", () => {
+  // June 1911, in Citation Hunt's dump.
+  const text =
+    "*'''Born:'''\n**[[Bernard Herrmann]], American film composer; in [[New York City]] (d. 1975).{{citation needed|date=July 2024}}\n" +
+    "**A painter (b. 1840, fl. 1860–1880, c. 1900).{{cn}}";
+  const claims = extractClaims(text);
+  assert.equal(claims[0].claim, "[[Bernard Herrmann]], American film composer; in [[New York City]] (d. 1975).");
+  assert.equal(claims[1].claim, "A painter (b. 1840, fl. 1860–1880, c. 1900).");
+});
