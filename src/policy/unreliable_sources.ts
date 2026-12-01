@@ -36,6 +36,11 @@ export const UNRELIABLE_DOMAINS: readonly string[] = [
   "answers.com",
   "medium.com", // personal blogs; some outlets are still ok, but default-block
   "substack.com", // same
+
+  // Wikipedia mirrors / sites that copy Wikipedia text (WP:CIRCULAR).
+  // Their pages match the article wording verbatim, so they look like perfect
+  // sources while only echoing Wikipedia back.
+  "numista.com", // ruler bios copied from Wikipedia (reported on User talk:Alaexis/CNfirmed)
 ];
 
 /** Lower-cased set for fast lookup. */
