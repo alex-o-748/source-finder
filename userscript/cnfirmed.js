@@ -259,7 +259,9 @@
     'theepochtimes.com', 'presstv.com', 'globalresearch.ca', 'veteranstoday.com',
     'wnd.com', 'newsmax.com', 'oann.com',
     'wikipedia.org', 'wikia.com', 'fandom.com', 'reddit.com', 'quora.com',
-    'answers.com', 'medium.com', 'substack.com'
+    'answers.com', 'medium.com', 'substack.com',
+    // Wikipedia mirrors (WP:CIRCULAR): copy article text verbatim.
+    'numista.com'
   ];
   var UNRELIABLE_SET = (function () {
     var s = Object.create(null);
