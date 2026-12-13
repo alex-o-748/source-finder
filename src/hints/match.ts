@@ -28,27 +28,52 @@ const ENTITIES: Record<string, string> = {
   nbsp: " ",
   "#160": " ",
   "#39": "'",
+  mdash: "—",
+  ndash: "–",
+  minus: "−",
+  hellip: "…",
+  thinsp: " ",
+  ensp: " ",
+  emsp: " ",
+  times: "×",
+  deg: "°",
+  middot: "·",
+  laquo: "«",
+  raquo: "»",
+  lsquo: "‘",
+  rsquo: "’",
+  ldquo: "“",
+  rdquo: "”",
+  zwj: "",
+  zwnj: "",
+  shy: "",
 };
+
+/** `&mdash;`, `&#8212;`, `&#x2014;` → the character. Unknown names are left as they are. */
+export function decodeEntities(text: string): string {
+  return text.replace(/&(#?\w+);/g, (m, name: string) => {
+    const known = ENTITIES[name.toLowerCase()];
+    if (known !== undefined) return known;
+    const code = /^#x([0-9a-f]+)$/i.exec(name)?.[1] ?? /^#(\d+)$/.exec(name)?.[1];
+    if (!code) return m;
+    return String.fromCodePoint(parseInt(code, name[1] === "x" || name[1] === "X" ? 16 : 10));
+  });
+}
 
 /** Rendered HTML (or plain text) → plain text. Footnote markers are left in: matching ignores them. */
 export function htmlToText(html: string): string {
-  return html
-    .replace(/<(script|style)[\s\S]*?<\/\1>/gi, " ")
-    .replace(/<[^>]+>/g, "")
-    .replace(/&(#?\w+);/g, (m, name: string) => {
-      const known = ENTITIES[name.toLowerCase()];
-      if (known !== undefined) return known;
-      const code = /^#x([0-9a-f]+)$/i.exec(name)?.[1] ?? /^#(\d+)$/.exec(name)?.[1];
-      if (!code) return m;
-      return String.fromCodePoint(parseInt(code, name[1] === "x" || name[1] === "X" ? 16 : 10));
-    })
+  return decodeEntities(html.replace(/<(script|style)[\s\S]*?<\/\1>/gi, " ").replace(/<[^>]+>/g, ""))
     .replace(/\s+/g, " ")
     .trim();
 }
 
-/** A claim's wikitext as a reader sees it: links, italics and templates gone. */
+/**
+ * A claim's wikitext as a reader sees it: links, italics, templates and
+ * entities gone. Wikitext writes `&mdash;` where the page shows "—"; left in,
+ * it became the word "mdash", which no snippet holds.
+ */
 export function claimProse(claimWikitext: string): string {
-  return stripWikitext(claimWikitext).replace(/\s+/g, " ").trim();
+  return decodeEntities(stripWikitext(claimWikitext)).replace(/\s+/g, " ").trim();
 }
 
 /** Below this many words, a claim must appear whole in the text: a few common words prove nothing. */

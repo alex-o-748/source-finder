@@ -2,8 +2,12 @@
  * The hints API: a lookup, never a computation. Everything it returns was
  * computed ahead of time by the batch job (src/hints/batch.ts).
  *
+ *   GET /v1/hints?wiki=en&page_id=12345&snippet=<Citation Hunt snippet id>
  *   GET /v1/hints?wiki=en&page_id=12345&text=<the snippet's text or HTML>
  *
+ * `snippet` finds the claims the batch job linked to that id from Citation
+ * Hunt's dump; when none is linked (the dump has moved on since) and `text`
+ * is given too, the text is matched instead.
  * 200 {wiki, page_id, title, rev_id, computed_at, claims: [...]}: the claims
  *     of that article whose sentence is in `text` (every claim without `text`),
  *     each with the books a model checked and found to state it. A claim with
@@ -75,13 +79,21 @@ export async function handleRequest(method: string, rawUrl: string, store: HintS
   const wiki = url.searchParams.get("wiki") ?? "en";
   const pageIdParam = url.searchParams.get("page_id") ?? "";
   const text = url.searchParams.get("text");
+  const snippet = url.searchParams.get("snippet");
   if (!/^[a-z][a-z0-9-]{0,30}$/.test(wiki)) return { status: 400, body: { error: "bad wiki" } };
   if (!/^[1-9]\d{0,12}$/.test(pageIdParam)) return { status: 400, body: { error: "page_id is required" } };
   if (text !== null && text.length > MAX_TEXT_CHARS) return { status: 400, body: { error: "text is too long" } };
+  if (snippet !== null && !/^[0-9a-f]{1,64}$/i.test(snippet)) return { status: 400, body: { error: "bad snippet" } };
 
   const page = await store.get(wiki, Number(pageIdParam));
   if (!page) return { status: 404, body: { error: "not_checked" } };
-  const claims = text === null ? page.claims : matchClaims(page.claims, text);
+  let claims = page.claims;
+  if (snippet !== null) {
+    const linked = page.claims.filter((c) => c.snippets?.includes(snippet));
+    claims = linked.length || text === null ? linked : matchClaims(page.claims, text);
+  } else if (text !== null) {
+    claims = matchClaims(page.claims, text);
+  }
   return { status: 200, body: publicPage(page, claims) };
 }
 

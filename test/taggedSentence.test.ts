@@ -64,6 +64,38 @@ test("a full stop inside a citation is not a sentence end", () => {
   assert.ok(!span.includes("After"));
 });
 
+// From articles in Citation Hunt's dump whose snippets matched no claim.
+const HEADING_FILE = `==History==\n[[File:Ansicht Japare Java.jpg|thumb|200px|Jepara city views around the year 1650]]\nPeople migrated into the northern tip of [[Java]].${TAG}`;
+const HEADING_REF = `== History ==\nThe station was opened on 20 August 1932,<ref>{{cite web|url=https://e.org/show.php?name=NSW:Mount+Murray|title=Mount Murray Station|website=www.nswrail.net}}</ref> as part of the war effort for a {{convert|400|m|adj=on}} long${TAG} crossing loop.`;
+const QUOTED = `Earlier.<ref>X</ref>\nDillon wrote: "These youths longed for action, and McKeague let them have it."${TAG} Later.`;
+const ELLIPSIS = `Before. Citations are introduced as "Ezra says...", and never as 'Nehemiah says...".${TAG}`;
+const LIST = `It produced content for:\n* [[Viasat 1]]${TAG}\n* [[GH One]] TV${TAG}\n* [[TV 7 (Ghana)|TV 7]]${TAG}`;
+
+test("a heading or file link before the sentence is not part of it", () => {
+  assert.equal(own(HEADING_FILE).trim(), `People migrated into the northern tip of [[Java]].${TAG}`);
+  const span = own(HEADING_REF);
+  assert.ok(span.startsWith("The station was opened"), span);
+  assert.ok(span.includes("nswrail"), "the ref in the sentence still belongs to it");
+});
+
+test("a tag after a closing quote covers the quoted sentence", () => {
+  assert.ok(own(QUOTED).startsWith('Dillon wrote: "These youths'), own(QUOTED));
+  assert.ok(!own(QUOTED).includes("Later"));
+  assert.ok(own(ELLIPSIS).startsWith('Citations are introduced as "Ezra says..."'), own(ELLIPSIS));
+});
+
+test("each list item is its own sentence", () => {
+  const at = (n: number) => {
+    let i = -1;
+    for (let k = 0; k <= n; k++) i = LIST.indexOf(TAG, i + 1);
+    const r = taggedSentenceRange(LIST, i, i + TAG.length);
+    return LIST.slice(r.start, r.end).trim();
+  };
+  assert.equal(at(0), `[[Viasat 1]]${TAG}`);
+  assert.equal(at(1), `[[GH One]] TV${TAG}`);
+  assert.equal(at(2), `[[TV 7 (Ghana)|TV 7]]${TAG}`);
+});
+
 test("the user script finds the same span as the core", async () => {
   const { loadUserScript } = await import("./userscriptLoader.js");
   const script = loadUserScript();
@@ -71,6 +103,11 @@ test("the user script finds the same span as the core", async () => {
     `${PREV}In 2015 it made a film.<ref>Telegraph</ref>${TAG} Next one.<ref>Next</ref>`,
     `${PREV}The communists blamed it for the events of January 1905,${TAG} when troops fired.<ref>Salisbury</ref> Later.`,
     `${PREV}Paintings by Franz A. Bischoff and 2.5 more by St. John,<ref>Art</ref> hang there.${TAG}`,
+    HEADING_FILE,
+    HEADING_REF,
+    QUOTED,
+    ELLIPSIS,
+    LIST,
   ];
   for (const text of cases) {
     const at = text.indexOf(TAG);

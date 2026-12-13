@@ -185,3 +185,147 @@ test("a page is recomputed after an edit, a pipeline change or a failed claim", 
   assert.equal(upToDate(failed, input), false);
   assert.equal(upToDate(null, input), false);
 });
+
+// --- Citation Hunt's dump -------------------------------------------------
+
+import { gzipSync } from "node:zlib";
+import { writeFile } from "node:fs/promises";
+import { byPage, parseDump, readSnippets, sampler, type ChSnippet } from "../src/hints/snippets.js";
+import { linkSnippets } from "../src/hints/batch.js";
+
+const DUMP_LINES = [
+  JSON.stringify({ id: "914c4d65", page_id: 19399, title: "Mad (magazine)", section: "Other_satiric-comics_magazines", snippet: SNIPPET_HTML, oldest_template_date: "2013-12-01 00:00:00" }),
+  JSON.stringify({ id: "0badc0de", page_id: 19399, title: "Mad (magazine)", section: null, snippet: "<p>Something nobody tagged here.</p>", oldest_template_date: null }),
+  "not json",
+  JSON.stringify({ id: "abc", page_id: "x", snippet: "<p>no page</p>" }),
+  JSON.stringify({ id: "12345678", page_id: 42, title: "Other", section: "", snippet: "<p>Other text.</p>", oldest_template_date: null }),
+];
+
+test("the dump is streamed gzipped or plain, and bad lines are counted, not fatal", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "chdump-"));
+  try {
+    const gz = join(dir, "citationhunt_en.jsonl.gz");
+    const plain = join(dir, "citationhunt_en.jsonl");
+    await writeFile(gz, gzipSync(DUMP_LINES.join("\n") + "\n"));
+    await writeFile(plain, DUMP_LINES.join("\r\n")); // no final newline, CRLF
+    for (const file of [gz, plain]) {
+      const snippets: ChSnippet[] = [];
+      const stats = await readSnippets(file, (s) => snippets.push(s));
+      assert.equal(snippets.length, 3, file);
+      assert.deepEqual(
+        { read: stats.read, articles: stats.articles, skipped: stats.skipped, first: stats.firstSkipped?.trim() },
+        { read: 3, articles: 2, skipped: 2, first: "not json" },
+      );
+      assert.equal(snippets[0].section, "Other_satiric-comics_magazines");
+      assert.equal(snippets[2].section, null);
+      assert.equal(snippets[2].id, "12345678");
+      assert.deepEqual([...byPage(snippets).keys()], [19399, 42]);
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("a dump bigger than one string can hold is still read, line by line", async () => {
+  // Many small gzip chunks, and a line split across them, in multi-byte UTF-8.
+  const dir = await mkdtemp(join(tmpdir(), "chdump-"));
+  try {
+    const gz = join(dir, "big.jsonl.gz");
+    const line = (i: number) => JSON.stringify({ id: `s${i}`, page_id: 1 + (i % 7), snippet: `<p>Ünïcödé ${"é".repeat(i % 50)} ${i}</p>` });
+    await writeFile(gz, gzipSync(Array.from({ length: 20000 }, (_, i) => line(i)).join("\n")));
+    let n = 0;
+    let lastText = "";
+    const stats = await readSnippets(gz, (s) => {
+      n++;
+      lastText = s.snippet;
+    });
+    assert.equal(n, 20000);
+    assert.equal(stats.skipped, 0);
+    assert.equal(stats.articles, 7);
+    assert.match(lastText, /19999<\/p>$/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("the sampler keeps n items, the first n or a uniform random n", () => {
+  const first = sampler<number>(3, false);
+  for (let i = 0; i < 100; i++) first.add(i);
+  assert.deepEqual(first.kept, [0, 1, 2]);
+  const all = sampler<number>(undefined, true);
+  for (let i = 0; i < 5; i++) all.add(i);
+  assert.deepEqual(all.kept, [0, 1, 2, 3, 4]);
+  // Each of 10 items should end up kept about 3/10 of the time.
+  const counts = new Array(10).fill(0);
+  for (let trial = 0; trial < 4000; trial++) {
+    const r = sampler<number>(3, true);
+    for (let i = 0; i < 10; i++) r.add(i);
+    assert.equal(new Set(r.kept).size, 3);
+    for (const x of r.kept) counts[x]++;
+  }
+  for (const c of counts) assert.ok(c > 1000 && c < 1400, `kept ${c} of 4000 times`);
+});
+
+test("each claim records the Citation Hunt snippets that show it", () => {
+  const { snippets } = parseDump(DUMP_LINES.join("\n"));
+  const page: PageHints = JSON.parse(JSON.stringify(PAGE));
+  assert.equal(linkSnippets(page, byPage(snippets).get(19399)!), true);
+  assert.deepEqual(page.claims[0].snippets, ["914c4d65"]);
+  assert.deepEqual(page.claims[1].snippets, []);
+  assert.equal(linkSnippets(page, byPage(snippets).get(19399)!), false, "nothing changes the second time");
+});
+
+test("the API finds a claim by snippet id, and falls back to the text", async () => {
+  const store = memoryStore();
+  const page: PageHints = JSON.parse(JSON.stringify(PAGE));
+  page.claims[0].snippets = ["914c4d65"];
+  await store.put(page);
+  const byId = await handleRequest("GET", "/v1/hints?wiki=en&page_id=19399&snippet=914c4d65", store);
+  assert.equal((byId.body as { claims: unknown[] }).claims.length, 1);
+  const stale = await handleRequest("GET", "/v1/hints?wiki=en&page_id=19399&snippet=ffffffff", store);
+  assert.equal((stale.body as { claims: unknown[] }).claims.length, 0);
+  const q = new URLSearchParams({ wiki: "en", page_id: "19399", snippet: "ffffffff", text: SNIPPET_HTML });
+  const fallback = await handleRequest("GET", `/v1/hints?${q}`, store);
+  assert.equal((fallback.body as { claims: unknown[] }).claims.length, 1);
+  assert.equal((await handleRequest("GET", "/v1/hints?wiki=en&page_id=19399&snippet=<x>", store)).status, 400);
+});
+
+// --- Only the claims Citation Hunt shows, reusing what is stored ------------
+
+import { computePageHints } from "../src/hints/compute.js";
+
+const MAD_PAGE = { wiki: "en", pageId: 19399, title: "Mad (magazine)", revId: 1000, wikitext: WIKITEXT };
+const offline = async (): Promise<never> => {
+  throw new Error("offline test");
+};
+const noModel = { chat: { chat: offline }, archive: { fullTextSearch: offline, metadata: offline, catalogue: offline } };
+
+test("only the claims a snippet shows are kept, and stored ones are not searched again", async () => {
+  const texts = [htmlToText(SNIPPET_HTML)];
+  const { hints, computed } = await computePageHints(MAD_PAGE, noModel, {
+    only: (prose) => texts.some((t) => textShowsClaim(t, prose)),
+    reuse: PAGE,
+  });
+  assert.equal(computed, 0);
+  assert.deepEqual(hints.claims.map((c) => c.claim), ["Another publisher's comic was Trash (1978)"]);
+  assert.equal(hints.claims[0].books.length, 1);
+  assert.equal(hints.computedAt, PAGE.computedAt);
+});
+
+test("a stored claim is not reused after an edit or a failure", async () => {
+  const only = (prose: string) => prose.startsWith("Another publisher");
+  const edited = await computePageHints({ ...MAD_PAGE, revId: 1001 }, noModel, { only, reuse: PAGE });
+  assert.equal(edited.computed, 1);
+  const failed = { ...PAGE, claims: [{ ...PAGE.claims[0], status: "error" as const }] };
+  const retried = await computePageHints(MAD_PAGE, noModel, { only, reuse: failed });
+  assert.equal(retried.computed, 1);
+});
+
+test("an entity in the claim's wikitext matches the character the snippet shows", () => {
+  // List of military operations on the Eastern Front of World War II, in Citation Hunt's dump.
+  const prose = claimProse("''[[Operation Hubertus|Hubertus]]'' (1942) {{flagicon|Germany|Nazi}} &mdash; attack against [[Stalingrad]]");
+  assert.equal(prose, "Hubertus (1942) — attack against Stalingrad");
+  const snippet = '<ul><li><i>Hubertus</i> (1942) <span><img alt="Germany"></span> — attack against Stalingrad<sup>[citation needed]</sup></li></ul>';
+  assert.ok(textShowsClaim(htmlToText(snippet), prose));
+  assert.equal(htmlToText("a&nbsp;&ndash;&#8212;&#x2014;&bogus;"), "a –——&bogus;");
+});
