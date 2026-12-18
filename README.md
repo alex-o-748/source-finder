@@ -90,7 +90,7 @@ Under the list, **Searched** says what each search (Wikipedia, books, web) found
 
 ### Other languages
 
-The panel's text is in the reader's interface language when the script has a table for it, and in English otherwise. What the script writes into the wiki (edit summaries, a new `{{citation needed}}` tag) follows the wiki instead: `WIKI_CONTENT` in the script holds it per wiki, and a wiki without an entry gets English summaries that link to the tool's page on en.wikipedia.
+The panel's text is in the reader's interface language when the script has a table for it (so far Polish, a first draft awaiting review by native speakers), and in English otherwise. What the script writes into the wiki (edit summaries, a new `{{citation needed}}` tag) follows the wiki instead: `WIKI_CONTENT` in the script holds it per wiki, and a wiki without an entry gets English summaries that link to the tool's page on en.wikipedia.
 
 Each table is keyed by the English text, so a string missing from a table shows in English. To translate:
 
@@ -98,7 +98,7 @@ Each table is keyed by the English text, so a string missing from a table shows 
 npm run messages -- pl
 ```
 
-prints every string the panel shows, with what the `pl` table already has, ready to paste into `MESSAGES` in `userscript/cnfirmed.js`. Strings with a count (`{n}`) take one form per plural category of the language: Polish has `one`, `few`, `many` and `other`. A translation can be tried before it is in the script: put it in `common.js` above the `importScript` line, as `window.cnfirmedMessages = { pl: { 'Settings': 'Ustawienia' } };`. Add `window.cnfirmedLang = 'pl';` to see it on any wiki. `test/userscriptI18n.test.ts` checks that every key in a table is a string the script shows, and that each translation keeps its `{placeholders}`.
+prints every string the panel shows, with what the `pl` table already has, ready to paste into `MESSAGES` in `userscript/cnfirmed.js`. Strings with a count (`{n}`) take one form per plural category of the language: Polish has `one`, `few`, `many` and `other`. A translation can be tried before it is in the script: put it in `common.js` above the `importScript` line, as `window.cnfirmedMessages = { pl: { 'Settings': 'Ustawienia' } };`. Add `window.cnfirmedLang = 'pl';` to see it on any wiki. `test/userscriptI18n.test.ts` checks that every key in a table is a string the script shows, and that each translation keeps its `{placeholders}`. It also fails when a new string has no Polish, so add one with the English.
 
 The prompts sent to the models stay in English. The claims and sources can be in any language.
 

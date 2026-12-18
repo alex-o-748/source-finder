@@ -32,13 +32,23 @@ test("a placeholder with no value is left in place", () => {
   assert.equal(s.tr("Failed: {error}", { other: 1 }), "Failed: {error}");
 });
 
-test("the reader's interface language picks the table, and a missing string stays English", () => {
+test("the reader's interface language picks the table, and a supplied one goes over the built-in", () => {
   const s = loadUserScript({ wgUserLanguage: "pl" }, { window: { cnfirmedMessages: { pl: PL } } });
   assert.equal(s.uiLang, "pl");
   assert.equal(s.tr("Settings"), "Ustawienia");
   assert.equal(s.tr("Failed: {error}", { error: "HTTP 500" }), "Błąd: HTTP 500");
-  assert.equal(s.tr("Close"), "Close");
+  // Not in the supplied table: the built-in Polish.
+  assert.equal(s.tr("Close"), "Zamknij");
+  // In both: the supplied one.
   assert.equal(s.trList(["a", "b"]), "a; b");
+});
+
+test("a string a table lacks is shown in English", () => {
+  const s = loadUserScript({ wgUserLanguage: "xx" }, { window: { cnfirmedMessages: { xx: { Settings: "Xettings" } } } });
+  assert.equal(s.uiLang, "xx");
+  assert.equal(s.tr("Settings"), "Xettings");
+  assert.equal(s.tr("Close"), "Close");
+  assert.equal(s.trn("{n} book", "{n} books", 3), "3 books");
 });
 
 test("counted text takes the form for the language's plural category", () => {
@@ -49,8 +59,31 @@ test("counted text takes the form for the language's plural category", () => {
   assert.equal(leads(5), "5 tropów do sprawdzenia");
   assert.equal(leads(22), "22 tropy do sprawdzenia");
   assert.equal(leads(12), "12 tropów do sprawdzenia");
-  // No Polish yet: the English pair.
-  assert.equal(s.trn("{n} book", "{n} books", 3), "3 books");
+  // From the built-in table.
+  assert.equal(s.trn("{n} book", "{n} books", 3), "3 książki");
+});
+
+test("the built-in Polish table covers every string, with every plural form", () => {
+  const pl = loadUserScript().messages.pl;
+  for (const m of MESSAGES) {
+    const v = pl[m.key];
+    assert.ok(v, `no Polish for "${m.key}"`);
+    if (m.plural) {
+      assert.equal(typeof v, "object", `"${m.key}" is counted: it needs a form per category`);
+      for (const c of ["one", "few", "many", "other"]) assert.ok((v as Record<string, string>)[c], `"${m.key}": no ${c}`);
+    } else {
+      assert.equal(typeof v, "string", `"${m.key}" is not counted`);
+    }
+  }
+});
+
+test("Polish on pl.wikipedia, plurals and all", () => {
+  const s = loadUserScript({ wgServer: "//pl.wikipedia.org", wgContentLanguage: "pl", wgUserLanguage: "pl" });
+  assert.equal(s.uiLang, "pl");
+  assert.equal(s.trn("{n} claim needs a citation.", "{n} claims need a citation.", 1), "1 stwierdzenie wymaga przypisu.");
+  assert.equal(s.trn("{n} claim needs a citation.", "{n} claims need a citation.", 3), "3 stwierdzenia wymagają przypisu.");
+  assert.equal(s.trn("{n} claim needs a citation.", "{n} claims need a citation.", 7), "7 stwierdzeń wymaga przypisu.");
+  assert.equal(s.tr("No {tag} tags on this page.", { tag: s.wikiContent().tagName }), "Na tej stronie nie ma szablonów {{Fakt}}.");
 });
 
 test("language choice: override, then interface language, then the wiki's, by base code", () => {

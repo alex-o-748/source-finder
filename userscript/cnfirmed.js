@@ -78,7 +78,8 @@
   // LLM prompts stay in English; the claim and the sources can be in any
   // language.
 
-  var MESSAGES = {};
+  // Each table is a function at the end of the script, so it is defined by now.
+  var MESSAGES = { pl: messagesPl() };
 
   // The panel's language: the reader's interface language, as MediaWiki's
   // own interface text does, then the wiki's. Regional variants (pt-br) fall
@@ -6818,8 +6819,9 @@
     var p = PROVIDERS[current];
     var hasKey = !!getKey(current);
     var keyBlock = el('div');
-    var keyName = el('label', 'cnf-field-label', p.freeSearches
-      ? tr('{key} (optional)', { key: keyLabel(current) }) : keyLabel(current));
+    // A heading, while a key's name is written to go mid-sentence ("klucz API Tavily").
+    var keyHeading = p.freeSearches ? tr('{key} (optional)', { key: keyLabel(current) }) : keyLabel(current);
+    var keyName = el('label', 'cnf-field-label', keyHeading.charAt(0).toUpperCase() + keyHeading.slice(1));
     keyName.htmlFor = 'cnfirmed-key';
     var row = el('div', 'cnf-keyrow');
     var input = el('input', 'cnf-input');
@@ -7473,4 +7475,374 @@
       setTimeout(function () { if (t.parentNode) t.parentNode.removeChild(t); }, 300);
     }, 2600);
   }
+
+  // ---- Polish ----------------------------------------------------------
+  // A first draft, not yet reviewed by a native speaker: corrections welcome.
+  // Words as Polish Wikipedia uses them: przypis (citation), szablon (the
+  // tag), stwierdzenie (claim), trop (lead). `npm run messages -- pl` lists
+  // any string added since.
+
+  function messagesPl() {
+    return {
+      ', ': ', ',
+      'Tavily + open-weight model': 'Tavily + model o otwartych wagach',
+      'Tavily API key': 'klucz API Tavily',
+      'GPT-OSS reads web results, GLM-5.2 finds and checks books. Paid for by the CNfirmed Worker while its credits last.':
+        'GPT-OSS czyta wyniki z internetu, GLM-5.2 znajduje i sprawdza książki. Opłacane przez Worker CNfirmed, dopóki starczy mu środków.',
+      'Qwen 3.8 on Lift Wing': 'Qwen 3.8 w Lift Wing',
+      'Wikimedia’s own model hosting, through the llm-router tool on Toolforge. Free.':
+        'Hosting modeli prowadzony przez Wikimedia, przez narzędzie llm-router w Toolforge. Bezpłatny.',
+      '{name} API key': 'klucz API {name}',
+      'No free web searches left. Add your own Tavily key to keep searching the web, or switch to Claude, Gemini or OpenAI, which search the web themselves (with your key).':
+        'Skończyły się bezpłatne wyszukiwania w internecie. Dodaj własny klucz Tavily, aby dalej szukać, albo przełącz się na Claude, Gemini lub OpenAI, które same przeszukują internet (z Twoim kluczem).',
+      'Find sources for a claim': 'Znajdź źródła dla stwierdzenia',
+      'Select text in the article and find sources for it (CNfirmed)': 'Zaznacz tekst w artykule i znajdź dla niego źródła (CNfirmed)',
+      'Find sources for this claim (CNfirmed)': 'Znajdź źródła dla tego stwierdzenia (CNfirmed)',
+      'Find sources with CNfirmed': 'Znajdź źródła za pomocą CNfirmed',
+      'Find sources for the {n} {tag} tag on this page': {
+        one: 'Znajdź źródła dla {n} stwierdzenia oznaczonego szablonem {tag} na tej stronie',
+        few: 'Znajdź źródła dla {n} stwierdzeń oznaczonych szablonem {tag} na tej stronie',
+        many: 'Znajdź źródła dla {n} stwierdzeń oznaczonych szablonem {tag} na tej stronie',
+        other: 'Znajdź źródła dla {n} stwierdzenia oznaczonego szablonem {tag} na tej stronie'
+      },
+      'No {tag} tags here: select text in the article and find sources for it':
+        'Brak szablonów {tag}: zaznacz tekst w artykule i znajdź dla niego źródła',
+      'Select text in the article’s paragraphs or lists.': 'Zaznacz tekst w akapitach lub listach artykułu.',
+      'Select text within one paragraph.': 'Zaznacz tekst w obrębie jednego akapitu.',
+      'Select at least three words.': 'Zaznacz co najmniej trzy słowa.',
+      'Add your {key} first': 'Najpierw dodaj {key}',
+      'Could not extract a claim from the surrounding text.': 'Nie udało się wyodrębnić stwierdzenia z otaczającego tekstu.',
+      'CNfirmed: free search finished': 'CNfirmed: bezpłatne wyszukiwanie zakończone',
+      'CNfirmed: web search finished': 'CNfirmed: wyszukiwanie w internecie zakończone',
+      'Supports the claim': 'Potwierdza stwierdzenie',
+      'Supports part of the claim': 'Potwierdza część stwierdzenia',
+      'Could not be read': 'Nie udało się odczytać',
+      'Probably copied from Wikipedia': 'Prawdopodobnie skopiowane z Wikipedii',
+      'The page repeats the article’s sentence word for word, so it is probably copied from Wikipedia (WP:CIRCULAR). Look for the source it came from.':
+        'Strona powtarza zdanie z artykułu słowo w słowo, więc prawdopodobnie jest kopią Wikipedii (WP:CIRCULAR). Poszukaj źródła, z którego pochodzi.',
+      '{host} hosts documents anyone can upload. Cite the original publication instead.':
+        '{host} udostępnia dokumenty, które może przesłać każdy. Zacytuj zamiast tego oryginalną publikację.',
+      'Reliability for this claim: low.': 'Wiarygodność dla tego stwierdzenia: niska.',
+      'web search': 'wyszukiwanie w internecie',
+      'From the page:': 'Ze strony:',
+      'Reliability for this claim: medium.': 'Wiarygodność dla tego stwierdzenia: średnia.',
+      'Lead, the check gave no verdict': 'Trop, sprawdzenie bez rozstrzygnięcia',
+      'Lead, not checked': 'Trop, niesprawdzony',
+      'This is one of {books} books uploaded together as “{title}”. Check the book’s title, author and publisher before citing it.':
+        'To jedna z {books} książek przesłanych razem jako „{title}”. Przed zacytowaniem sprawdź tytuł, autora i wydawcę książki.',
+      'Find the page in the book and add |page= to the citation.': 'Znajdź stronę w książce i dodaj jej numer do przypisu.',
+      'Old sources can be outdated (WP:AGEMATTERS).': 'Stare źródła mogą być nieaktualne (WP:AGEMATTERS).',
+      'borrow with a free account': 'do wypożyczenia z bezpłatnym kontem',
+      'free to read': 'dostępna bezpłatnie',
+      'The words that state it:': 'Słowa, które to stwierdzają:',
+      'Passage:': 'Fragment:',
+      'already cited in this article': 'już cytowane w tym artykule',
+      'cited on {wiki}': 'cytowane w {wiki}',
+      'Cited for this fact on {wiki}, source not checked': 'Cytowane dla tego faktu w {wiki}, źródło niesprawdzone',
+      'Cited for part of this fact on {wiki}, source not checked': 'Cytowane dla części tego faktu w {wiki}, źródło niesprawdzone',
+      'The source repeats the article’s sentence word for word, so it is probably copied from Wikipedia (WP:CIRCULAR). Look for the source it came from.':
+        'Źródło powtarza zdanie z artykułu słowo w słowo, więc prawdopodobnie jest kopią Wikipedii (WP:CIRCULAR). Poszukaj źródła, z którego pochodzi.',
+      'Checked on the passage the citation quotes; the page could not be read.':
+        'Sprawdzono na podstawie fragmentu cytowanego w przypisie; nie udało się odczytać strony.',
+      'Could not read the source: {why}.': 'Nie udało się odczytać źródła: {why}.',
+      'The part of the source that could be read does not state it.': 'Część źródła, którą udało się odczytać, tego nie stwierdza.',
+      'The check gave no verdict on the source.': 'Sprawdzenie źródła nie dało rozstrzygnięcia.',
+      'Insert re-uses the citation already in the article.': 'Wstawienie użyje ponownie przypisu, który już jest w artykule.',
+      'From the quoted passage:': 'Z cytowanego fragmentu:',
+      'From the source:': 'Ze źródła:',
+      'Cited in this article for:': 'Cytowane w tym artykule dla:',
+      'Cited on {wiki} for:': 'Cytowane w {wiki} dla:',
+      'Supported: {title}': 'Potwierdzone: {title}',
+      'Searching… {n} lead so far': {
+        one: 'Wyszukiwanie… na razie {n} trop',
+        few: 'Wyszukiwanie… na razie {n} tropy',
+        many: 'Wyszukiwanie… na razie {n} tropów',
+        other: 'Wyszukiwanie… na razie {n} tropu'
+      },
+      'Searching…': 'Wyszukiwanie…',
+      'Supported in part: {title}': 'Częściowo potwierdzone: {title}',
+      '{n} lead to check': {
+        one: '{n} trop do sprawdzenia',
+        few: '{n} tropy do sprawdzenia',
+        many: '{n} tropów do sprawdzenia',
+        other: '{n} tropu do sprawdzenia'
+      },
+      'A search failed': 'Wyszukiwanie nie powiodło się',
+      'Nothing found': 'Nic nie znaleziono',
+      'Nothing on Wikipedia or in books': 'Nic w Wikipedii ani w książkach',
+      'Not searched yet': 'Jeszcze nie przeszukano',
+      'Drag to resize': 'Przeciągnij, aby zmienić rozmiar',
+      'About CNfirmed': 'O CNfirmed',
+      'Previous claim': 'Poprzednie stwierdzenie',
+      '{i} of {total}': '{i} z {total}',
+      'All claims on this page': 'Wszystkie stwierdzenia na tej stronie',
+      'Claim {i} of {total}. Show all claims': 'Stwierdzenie {i} z {total}. Pokaż wszystkie stwierdzenia',
+      'Next claim': 'Następne stwierdzenie',
+      'Settings': 'Ustawienia',
+      'All claims': 'Wszystkie stwierdzenia',
+      'Close': 'Zamknij',
+      'Back to the list of all claims on this page': 'Wróć do listy wszystkich stwierdzeń na tej stronie',
+      'No tag · picked by you': 'Bez szablonu · wybrane przez Ciebie',
+      '(no claim text found)': '(nie znaleziono tekstu stwierdzenia)',
+      'Already cites {refs}. That source is left out of the leads; a new <ref> goes after it.':
+        'Już ma przypis {refs}. To źródło pominięto wśród tropów; nowy <ref> trafi za nim.',
+      'Show in article': 'Pokaż w artykule',
+      'Add {tag}': 'Dodaj {tag}',
+      'Open the section editor in a new tab with {tag} after this text, for you to review and save':
+        'Otwórz edytor sekcji w nowej karcie z {tag} za tym tekstem, do przejrzenia i zapisania',
+      'Edit sentence': 'Edytuj zdanie',
+      'Open the section editor in a new tab with this sentence selected, to reword or correct it':
+        'Otwórz edytor sekcji w nowej karcie z zaznaczonym tym zdaniem, aby je przeredagować lub poprawić',
+      'Remove sentence': 'Usuń zdanie',
+      'Open the section editor in a new tab with this sentence already taken out, for you to review and save':
+        'Otwórz edytor sekcji w nowej karcie z już usuniętym tym zdaniem, do przejrzenia i zapisania',
+      'Still searching. {n} lead so far.': {
+        one: 'Wyszukiwanie trwa. Na razie {n} trop.',
+        few: 'Wyszukiwanie trwa. Na razie {n} tropy.',
+        many: 'Wyszukiwanie trwa. Na razie {n} tropów.',
+        other: 'Wyszukiwanie trwa. Na razie {n} tropu.'
+      },
+      'Nothing supports the whole claim yet.': 'Na razie nic nie potwierdza całego stwierdzenia.',
+      'No confirmed source yet. {n} lead to check.': {
+        one: 'Brak potwierdzonego źródła. {n} trop do sprawdzenia.',
+        few: 'Brak potwierdzonego źródła. {n} tropy do sprawdzenia.',
+        many: 'Brak potwierdzonego źródła. {n} tropów do sprawdzenia.',
+        other: 'Brak potwierdzonego źródła. {n} tropu do sprawdzenia.'
+      },
+      'Nothing found for this claim.': 'Nie znaleziono niczego dla tego stwierdzenia.',
+      'Nothing on Wikipedia or in books.': 'Nic w Wikipedii ani w książkach.',
+      'Tag it so others can look': 'Oznacz je, aby inni mogli poszukać',
+      'Adds {tag} after this text, in the section editor, for you to review and save.':
+        'Dodaje {tag} za tym tekstem w edytorze sekcji, do przejrzenia i zapisania.',
+      'Sources found': 'Znalezione źródła',
+      'Found · {n}': 'Znaleziono · {n}',
+      'Show {n} more': 'Pokaż jeszcze {n}',
+      'Insert in editor': 'Wstaw w edytorze',
+      'Open the section editor in a new tab with this <ref> after the selected text':
+        'Otwórz edytor sekcji w nowej karcie z tym <ref> za zaznaczonym tekstem',
+      'Open the section editor in a new tab with this <ref> in place of the {tag} tag':
+        'Otwórz edytor sekcji w nowej karcie z tym <ref> w miejscu szablonu {tag}',
+      'Copy <ref>': 'Kopiuj <ref>',
+      'Open source': 'Otwórz źródło',
+      'Copied <ref> to clipboard': 'Skopiowano <ref> do schowka',
+      'Copy failed': 'Nie udało się skopiować',
+      'One free search': 'Jedno bezpłatne wyszukiwanie',
+      'One search, billed to your Tavily key': 'Jedno wyszukiwanie, na koszt Twojego klucza Tavily',
+      'One API call, billed to your key': 'Jedno wywołanie API, na koszt Twojego klucza',
+      '{total}: {details}': '{total}: {details}',
+      'Where CNfirmed looked': 'Gdzie szukał CNfirmed',
+      'Searched': 'Przeszukano',
+      'Wikipedia': 'Wikipedia',
+      'Books': 'Książki',
+      'Web': 'Internet',
+      'Retry': 'Ponów',
+      'this article and other languages': 'ten artykuł i inne wersje językowe',
+      'Found {n} lead, but the check of the other-language ones failed: {error}': {
+        one: 'Znaleziono {n} trop, ale sprawdzenie tropów z innych wersji językowych nie powiodło się: {error}',
+        few: 'Znaleziono {n} tropy, ale sprawdzenie tropów z innych wersji językowych nie powiodło się: {error}',
+        many: 'Znaleziono {n} tropów, ale sprawdzenie tropów z innych wersji językowych nie powiodło się: {error}',
+        other: 'Znaleziono {n} tropu, ale sprawdzenie tropów z innych wersji językowych nie powiodło się: {error}'
+      },
+      '{n} in this article': '{n} w tym artykule',
+      '{n} supports it': {
+        one: '{n} je potwierdza',
+        few: '{n} je potwierdzają',
+        many: '{n} je potwierdza',
+        other: '{n} je potwierdza'
+      },
+      '{n} in part': '{n} częściowo',
+      '{n} cited for this fact elsewhere, source not checked': '{n} cytowane dla tego faktu gdzie indziej, źródło niesprawdzone',
+      '{n} doesn’t state it': {
+        one: '{n} tego nie stwierdza',
+        few: '{n} tego nie stwierdzają',
+        many: '{n} tego nie stwierdza',
+        other: '{n} tego nie stwierdza'
+      },
+      '{n} cited for another fact': '{n} cytowane dla innego faktu',
+      '{n} not checked': '{n} niesprawdzone',
+      '{n} lead': {
+        one: '{n} trop',
+        few: '{n} tropy',
+        many: '{n} tropów',
+        other: '{n} tropu'
+      },
+      'Nothing in this article or other languages': 'Nic w tym artykule ani w innych wersjach językowych',
+      'Checking {n} other-language lead and reading its source…': {
+        one: 'Sprawdzanie {n} tropu z innej wersji językowej i odczytywanie jego źródła…',
+        few: 'Sprawdzanie {n} tropów z innych wersji językowych i odczytywanie ich źródeł…',
+        many: 'Sprawdzanie {n} tropów z innych wersji językowych i odczytywanie ich źródeł…',
+        other: 'Sprawdzanie {n} tropu z innych wersji językowych i odczytywanie ich źródeł…'
+      },
+      'Failed: {error}': 'Błąd: {error}',
+      'Looking for citations…': 'Szukanie przypisów…',
+      'Nothing in the claim to search for: no number, name or key phrase':
+        'W stwierdzeniu nie ma czego szukać: brak liczby, nazwy ani kluczowego wyrażenia',
+      'Checking {n} book against the claim…': {
+        one: 'Sprawdzanie {n} książki pod kątem stwierdzenia…',
+        few: 'Sprawdzanie {n} książek pod kątem stwierdzenia…',
+        many: 'Sprawdzanie {n} książek pod kątem stwierdzenia…',
+        other: 'Sprawdzanie {n} książki pod kątem stwierdzenia…'
+      },
+      'Searching digitised books…': 'Przeszukiwanie zdigitalizowanych książek…',
+      'Found {n} book, but the check failed: {error}': {
+        one: 'Znaleziono {n} książkę, ale sprawdzenie nie powiodło się: {error}',
+        few: 'Znaleziono {n} książki, ale sprawdzenie nie powiodło się: {error}',
+        many: 'Znaleziono {n} książek, ale sprawdzenie nie powiodło się: {error}',
+        other: 'Znaleziono {n} książki, ale sprawdzenie nie powiodło się: {error}'
+      },
+      '{n} unclear': '{n} niejasne',
+      '{n} book': {
+        one: '{n} książka',
+        few: '{n} książki',
+        many: '{n} książek',
+        other: '{n} książki'
+      },
+      'No book matches the claim': 'Żadna książka nie pasuje do stwierdzenia',
+      'Search': 'Szukaj',
+      'Searching the web…': 'Przeszukiwanie internetu…',
+      '{n} probably copied from Wikipedia': '{n} prawdopodobnie skopiowane z Wikipedii',
+      '{n} doesn’t support it': {
+        one: '{n} go nie potwierdza',
+        few: '{n} go nie potwierdzają',
+        many: '{n} go nie potwierdza',
+        other: '{n} go nie potwierdza'
+      },
+      '{n} result': {
+        one: '{n} wynik',
+        few: '{n} wyniki',
+        many: '{n} wyników',
+        other: '{n} wyniku'
+      },
+      'No usable source found': 'Nie znaleziono przydatnego źródła',
+      'Add key': 'Dodaj klucz',
+      'Needs a {key}': 'Potrzebny {key}',
+      '{n} supported': '{n} potwierdzone',
+      '{n} supported in part': '{n} częściowo potwierdzone',
+      '{n} with leads': '{n} z tropami',
+      '{n} with nothing found': '{n} bez wyników',
+      '{n} searching': '{n} w trakcie wyszukiwania',
+      '{n} failed': '{n} z błędem',
+      '{n} not searched yet': '{n} jeszcze nieprzeszukane',
+      '{n} claim needs a citation: {details}.': {
+        one: '{n} stwierdzenie wymaga przypisu: {details}.',
+        few: '{n} stwierdzenia wymagają przypisu: {details}.',
+        many: '{n} stwierdzeń wymaga przypisu: {details}.',
+        other: '{n} stwierdzenia wymaga przypisu: {details}.'
+      },
+      '{n} claim needs a citation.': {
+        one: '{n} stwierdzenie wymaga przypisu.',
+        few: '{n} stwierdzenia wymagają przypisu.',
+        many: '{n} stwierdzeń wymaga przypisu.',
+        other: '{n} stwierdzenia wymaga przypisu.'
+      },
+      'No {tag} tags on this page.': 'Na tej stronie nie ma szablonów {tag}.',
+      'You picked {n} more.': 'Wybrano jeszcze: {n}.',
+      'You picked {n}.': 'Wybrano: {n}.',
+      'Searching… {done} of {total}': 'Wyszukiwanie… {done} z {total}',
+      'Find sources for all (free)': 'Znajdź źródła dla wszystkich (bezpłatnie)',
+      'Wikipedia and Internet Archive books. No key needed.': 'Wikipedia i książki z Internet Archive. Klucz nie jest potrzebny.',
+      'Tagged · {n}': 'Oznaczone · {n}',
+      'Picked by you · {n}': 'Wybrane przez Ciebie · {n}',
+      'Search the web for the {n} claim with nothing': {
+        one: 'Przeszukaj internet dla {n} stwierdzenia bez wyników',
+        few: 'Przeszukaj internet dla {n} stwierdzeń bez wyników',
+        many: 'Przeszukaj internet dla {n} stwierdzeń bez wyników',
+        other: 'Przeszukaj internet dla {n} stwierdzenia bez wyników'
+      },
+      'Needs a {key}.': 'Potrzebny {key}.',
+      '{n} search with {provider}, free while CNfirmed’s shared searches last.': {
+        one: '{n} wyszukiwanie przez {provider}, bezpłatnie, dopóki starczy wspólnej puli wyszukiwań CNfirmed.',
+        few: '{n} wyszukiwania przez {provider}, bezpłatnie, dopóki starczy wspólnej puli wyszukiwań CNfirmed.',
+        many: '{n} wyszukiwań przez {provider}, bezpłatnie, dopóki starczy wspólnej puli wyszukiwań CNfirmed.',
+        other: '{n} wyszukiwania przez {provider}, bezpłatnie, dopóki starczy wspólnej puli wyszukiwań CNfirmed.'
+      },
+      '{n} search with {provider}, billed to your Tavily key.': {
+        one: '{n} wyszukiwanie przez {provider}, na koszt Twojego klucza Tavily.',
+        few: '{n} wyszukiwania przez {provider}, na koszt Twojego klucza Tavily.',
+        many: '{n} wyszukiwań przez {provider}, na koszt Twojego klucza Tavily.',
+        other: '{n} wyszukiwania przez {provider}, na koszt Twojego klucza Tavily.'
+      },
+      '{n} search with {provider}, billed to your API key.': {
+        one: '{n} wyszukiwanie przez {provider}, na koszt Twojego klucza API.',
+        few: '{n} wyszukiwania przez {provider}, na koszt Twojego klucza API.',
+        many: '{n} wyszukiwań przez {provider}, na koszt Twojego klucza API.',
+        other: '{n} wyszukiwania przez {provider}, na koszt Twojego klucza API.'
+      },
+      'Search the web ({n})': 'Przeszukaj internet ({n})',
+      'Find sources for a claim with no tag': 'Znajdź źródła dla stwierdzenia bez szablonu',
+      'Select text in the article and find sources for it': 'Zaznacz tekst w artykule i znajdź dla niego źródła',
+      'Select the text you want a source for': 'Zaznacz tekst, dla którego szukasz źródła',
+      'Select it in the article, then click Find sources. A whole sentence works best; a fact within one works too.':
+        'Zaznacz go w artykule, a potem kliknij „Znajdź źródła”. Najlepiej całe zdanie, ale może to być też pojedynczy fakt w zdaniu.',
+      'Already tagged:': 'Już oznaczone:',
+      'Selected:': 'Zaznaczono:',
+      'Open the tagged claim': 'Otwórz oznaczone stwierdzenie',
+      'Find sources': 'Znajdź źródła',
+      'Cancel': 'Anuluj',
+      'Looking for tagged claims instead? {category} lists every article that has one.':
+        'Szukasz raczej oznaczonych stwierdzeń? {category} obejmuje wszystkie artykuły, które je zawierają.',
+      'Anthropic. Uses your API key.': 'Anthropic. Używa Twojego klucza API.',
+      'Google. Uses your API key.': 'Google. Używa Twojego klucza API.',
+      'Uses your API key.': 'Używa Twojego klucza API.',
+      'Tavily searches, the open-weight model below reads the results. Free while CNfirmed’s shared searches last; then uses your Tavily key.':
+        'Tavily wyszukuje, a model o otwartych wagach wybrany poniżej czyta wyniki. Bezpłatnie, dopóki starczy wspólnej puli wyszukiwań CNfirmed; potem używa Twojego klucza Tavily.',
+      'Web search': 'Wyszukiwanie w internecie',
+      '{key} (optional)': '{key} (opcjonalnie)',
+      'Saved. Paste a new key to replace it': 'Zapisano. Wklej nowy klucz, aby go zastąpić',
+      'Paste your key': 'Wklej swój klucz',
+      'Save': 'Zapisz',
+      'Paste a key first': 'Najpierw wklej klucz',
+      '{key} saved': 'Zapisano {key}',
+      'Not needed while CNfirmed’s free searches last. Add one to search on your own Tavily credits.':
+        'Niepotrzebny, dopóki starczy bezpłatnych wyszukiwań CNfirmed. Dodaj go, aby wyszukiwać na własnych kredytach Tavily.',
+      'Kept in this browser’s localStorage. Sent only to {service}, through the CNfirmed proxy.':
+        'Przechowywany w localStorage tej przeglądarki. Wysyłany tylko do {service}, przez serwer pośredniczący CNfirmed.',
+      'Kept in this browser’s localStorage. Sent only to {service}.':
+        'Przechowywany w localStorage tej przeglądarki. Wysyłany tylko do {service}.',
+      'Remove key': 'Usuń klucz',
+      '{key} removed': 'Usunięto {key}',
+      'Open-weight model': 'Model o otwartych wagach',
+      'Reads the Tavily results, and finds and checks books on the Internet Archive. No key needed.':
+        'Czyta wyniki Tavily oraz znajduje i sprawdza książki w Internet Archive. Klucz nie jest potrzebny.',
+      'Free, no key needed': 'Bezpłatnie, bez klucza',
+      'Citations already on Wikipedia (this article and other languages), and books on the Internet Archive, found and checked with the open-weight model above.':
+        'Przypisy już obecne w Wikipedii (w tym artykule i w innych wersjach językowych) oraz książki w Internet Archive, znalezione i sprawdzone modelem o otwartych wagach wybranym powyżej.',
+      'Done': 'Gotowe',
+      'Could not stage the edit (localStorage unavailable).': 'Nie udało się przygotować edycji (localStorage niedostępny).',
+      'No <ref> to insert.': 'Brak <ref> do wstawienia.',
+      'Use Copy <ref> instead.': 'Użyj zamiast tego „Kopiuj <ref>”.',
+      'Use the section’s [edit] link instead.': 'Użyj zamiast tego linku [edytuj] przy sekcji.',
+      'CNfirmed: nothing arrived from the article tab. Make the edit by hand, or use Copy <ref> in the panel there and paste it in place of the tag.':
+        'CNfirmed: z karty artykułu nic nie dotarło. Wprowadź zmianę ręcznie albo użyj tam w panelu „Kopiuj <ref>” i wklej przypis w miejsce szablonu.',
+      'CNfirmed: this page cannot be edited from your account here.': 'CNfirmed: z Twojego konta nie można tutaj edytować tej strony.',
+      'CNfirmed: source editor not found. Switch to the wikitext editor and try again.':
+        'CNfirmed: nie znaleziono edytora kodu źródłowego. Przełącz się na edytor wikikodu i spróbuj ponownie.',
+      'Your <ref> snippet is on the clipboard if you need to paste it manually.':
+        'Twój <ref> jest w schowku, jeśli trzeba go wkleić ręcznie.',
+      'CNfirmed: could not locate the {tag} tag in this section — the page may have changed. Find the sentence and edit it by hand.':
+        'CNfirmed: nie znaleziono szablonu {tag} w tej sekcji — strona mogła się zmienić. Znajdź zdanie i zmień je ręcznie.',
+      'CNfirmed: the tagged sentence is selected. Correct or reword it, then save; leave the {tag} tag on it unless you add a source.':
+        'CNfirmed: oznaczone zdanie jest zaznaczone. Popraw je lub przeredaguj, a potem zapisz; zostaw szablon {tag}, chyba że dodajesz źródło.',
+      'CNfirmed: could not locate the {tag} tag in this section — the page may have changed. Remove the sentence by hand.':
+        'CNfirmed: nie znaleziono szablonu {tag} w tej sekcji — strona mogła się zmienić. Usuń zdanie ręcznie.',
+      'CNfirmed: the tagged sentence was taken out. Check it with "Show changes" before saving.':
+        'CNfirmed: oznaczone zdanie zostało usunięte. Przed zapisaniem sprawdź to przyciskiem „Podgląd zmian”.',
+      'It defined the reference named {names}: if another sentence reuses it, move the definition there.':
+        'Zdanie definiowało przypis o nazwie {names}: jeśli inne zdanie go używa, przenieś tam definicję.',
+      'CNfirmed: could not find the selected text in this section, or found it twice — the page may have changed, or the text comes from a template.':
+        'CNfirmed: nie znaleziono zaznaczonego tekstu w tej sekcji albo znaleziono go dwukrotnie — strona mogła się zmienić lub tekst pochodzi z szablonu.',
+      'The tag has been copied to the clipboard: paste it after the text.': 'Szablon skopiowano do schowka: wklej go za tekstem.',
+      'Your <ref> snippet has been copied to the clipboard: paste it after the text.':
+        'Twój <ref> skopiowano do schowka: wklej go za tekstem.',
+      'CNfirmed: {tag} added after the selected text — review and save.':
+        'CNfirmed: dodano {tag} za zaznaczonym tekstem — przejrzyj i zapisz.',
+      'CNfirmed: <ref> added after the selected text — review and save.':
+        'CNfirmed: dodano <ref> za zaznaczonym tekstem — przejrzyj i zapisz.',
+      'CNfirmed: could not locate the {tag} tag in this section — the page may have changed. Your <ref> snippet has been copied to the clipboard.':
+        'CNfirmed: nie znaleziono szablonu {tag} w tej sekcji — strona mogła się zmienić. Twój <ref> skopiowano do schowka.',
+      'CNfirmed: <ref> inserted in place of the {tag} tag — review and save.':
+        'CNfirmed: wstawiono <ref> w miejsce szablonu {tag} — przejrzyj i zapisz.'
+    };
+  }
+
 })();
