@@ -52,6 +52,182 @@
   if (WG_ACTION !== 'view' && WG_ACTION !== 'edit' && WG_ACTION !== 'submit') return;
   if (!/wikipedia\.org$/.test(mw.config.get('wgServer') || '')) return;
 
+  // ---- Localization -----------------------------------------------------
+  // Two kinds of text, in two languages:
+  //
+  //   The panel's own words (buttons, statuses, notes, banners) are in the
+  //   reader's language: tr() and trn() look them up in MESSAGES[UI_LANG].
+  //   A table is keyed by the English text, so English needs no table, and a
+  //   string a table lacks is shown in English rather than as a key.
+  //   Placeholders are {name}: tr('Claim {i} of {total}', { i: 2, total: 5 }).
+  //
+  //   What the script writes into the wiki (edit summaries, a new tag) and
+  //   the wiki's own pages it points to are in the wiki's language, whoever
+  //   reads the panel: WIKI_CONTENT, by wiki, through wikiContent().
+  //
+  // Counted text goes through trn(one, other, n): English picks between the
+  // two, and a table's entry, keyed by `one`, gives a form for each of the
+  // language's plural categories (Intl.PluralRules: one, few, many, other),
+  // since Polish, say, has three ("1 trop", "3 tropy", "5 tropów").
+  //
+  // Adding a language: add its table to MESSAGES, keyed like the others;
+  // `npm run messages -- <code>` prints every key to translate, with what
+  // the table already has. A translation can also be tried without a change
+  // here: set window.cnfirmedMessages = { pl: { ... } } before the script
+  // loads, and window.cnfirmedLang = 'pl' to see it on any wiki.
+  // LLM prompts stay in English; the claim and the sources can be in any
+  // language.
+
+  // Each table is a function at the end of the script, so it is defined by now.
+  var MESSAGES = { pl: messagesPl() };
+
+  // The panel's language: the reader's interface language, as MediaWiki's
+  // own interface text does, then the wiki's. Regional variants (pt-br) fall
+  // back to their base table.
+  function detectUiLang(available) {
+    var wanted = [window.cnfirmedLang, mw.config.get('wgUserLanguage'), mw.config.get('wgContentLanguage')];
+    for (var k = 0; k < wanted.length; k++) {
+      var code = String(wanted[k] || '').toLowerCase();
+      if (!code) continue;
+      if (code === 'en' || code.indexOf('en-') === 0) return 'en';
+      if (available[code]) return code;
+      var base = code.split('-')[0];
+      if (available[base]) return base;
+    }
+    return 'en';
+  }
+
+  // Built-in tables, with any the page supplies on top.
+  var UI_MESSAGES = (function () {
+    var out = {};
+    Object.keys(MESSAGES).forEach(function (code) { out[code] = MESSAGES[code]; });
+    var extra = window.cnfirmedMessages;
+    if (extra && typeof extra === 'object') {
+      Object.keys(extra).forEach(function (code) {
+        var merged = {};
+        var base = out[code] || {};
+        Object.keys(base).forEach(function (key) { merged[key] = base[key]; });
+        Object.keys(extra[code] || {}).forEach(function (key) { merged[key] = extra[code][key]; });
+        out[code] = merged;
+      });
+    }
+    return out;
+  })();
+  var UI_LANG = detectUiLang(UI_MESSAGES);
+  var UI_TABLE = UI_LANG === 'en' ? {} : UI_MESSAGES[UI_LANG] || {};
+  var UI_PLURALS = (function () {
+    try { return new Intl.PluralRules(UI_LANG); } catch (e) { return null; }
+  })();
+
+  function fillMessage(text, params) {
+    if (!params) return text;
+    return text.replace(/\{(\w+)\}/g, function (m, name) {
+      return Object.prototype.hasOwnProperty.call(params, name) && params[name] !== undefined &&
+        params[name] !== null ? String(params[name]) : m;
+    });
+  }
+
+  function tr(en, params) {
+    var own = UI_TABLE[en];
+    return fillMessage(typeof own === 'string' && own ? own : en, params);
+  }
+
+  // {n} in the text is the count.
+  function trn(one, other, n, params) {
+    var all = { n: n };
+    if (params) Object.keys(params).forEach(function (k) { all[k] = params[k]; });
+    var own = UI_TABLE[one];
+    var text = n === 1 ? one : other;
+    if (typeof own === 'string' && own) text = own;
+    else if (own && typeof own === 'object') {
+      var category = UI_PLURALS ? UI_PLURALS.select(n) : (n === 1 ? 'one' : 'other');
+      text = own[category] || own.other || text;
+    }
+    return fillMessage(text, all);
+  }
+
+  // A list of phrases, as the language writes one ("a, b, c").
+  function trList(parts) {
+    return parts.join(tr(', '));
+  }
+
+  // What goes into the wiki, by wiki (the subdomain: WIKI_CODE). A wiki with
+  // no entry gets English text with links that work from any wiki.
+  //   tagName       how the panel names the citation-needed tag
+  //   tag(now)      the wikitext of a new tag, dated
+  //   summaries     edit summaries: insert (a <ref>), tag, remove (a sentence)
+  //   toolPage      the tool's page, linked from the panel and the summaries
+  //   unsourcedCategory  the wiki's category of articles with tags, if any
+  //   cnAliases     the templates that render <sup class="Template-Fact">, by
+  //                 normalised name, so the Nth tag in the wikitext is the Nth
+  //                 on the page; cnSpanAliases, those that wrap the claim.
+  //                 Unset: en.wikipedia's (CN_ALIASES, CN_SPAN_ALIASES).
+  //   citation(parsed)  for a wiki without en.wikipedia's {{cite …}}
+  //                 templates: one of them (parseTemplateBody's result)
+  //                 rewritten in the wiki's own (see localRef).
+  var EN_MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July',
+    'August', 'September', 'October', 'November', 'December'];
+
+  function enWikiContent(toolLink) {
+    return {
+      tagName: '{{citation needed}}',
+      tag: function (now) {
+        return '{{Citation needed|date=' + EN_MONTHS[now.getMonth()] + ' ' + now.getFullYear() + '}}';
+      },
+      summaries: {
+        insert: 'Added reference (via ' + toolLink + ')',
+        tag: 'Tagged an unsourced statement (via ' + toolLink + ')',
+        remove: 'Removed unsourced statement (via ' + toolLink + ')'
+      },
+      toolPage: 'User:Alaexis/CNfirmed',
+      unsourcedCategory: null
+    };
+  }
+
+  function pad2(n) { return (n < 10 ? '0' : '') + n; }
+
+  var WIKI_CONTENT = {
+    en: (function () {
+      var c = enWikiContent('[[User:Alaexis/CNfirmed|CNfirmed]]');
+      c.unsourcedCategory = 'Category:All articles with unsourced statements';
+      return c;
+    })(),
+    // Szablon:Fakt takes the month as |data=RRRR-MM.
+    pl: {
+      tagName: '{{Fakt}}',
+      tag: function (now) {
+        return '{{Fakt|data=' + now.getFullYear() + '-' + pad2(now.getMonth() + 1) + '}}';
+      },
+      summaries: {
+        insert: 'Dodano przypis (za pomocą [[:en:User:Alaexis/CNfirmed|CNfirmed]])',
+        tag: 'Oznaczono informację bez przypisu (za pomocą [[:en:User:Alaexis/CNfirmed|CNfirmed]])',
+        remove: 'Usunięto informację bez przypisu (za pomocą [[:en:User:Alaexis/CNfirmed|CNfirmed]])'
+      },
+      toolPage: 'en:User:Alaexis/CNfirmed',
+      unsourcedCategory: 'Kategoria:Artykuły z brakującymi przypisami',
+      // Szablon:Fakt and its redirects: the only templates there that render
+      // <sup class="Template-Fact">. Any of them can wrap the claim
+      // ({{Fakt|text}}), which then stays when the tag is replaced.
+      cnAliases: plFaktAliases(),
+      cnSpanAliases: plFaktAliases(),
+      // No {{cite web}} there: every citation goes out as {{Cytuj}}.
+      citation: toCytuj
+    }
+  };
+
+  function plFaktAliases() {
+    return { 'fakt': true, 'weryfikuj': true, 'fact': true, 'potrzebny przypis': true,
+      'citation needed': true, 'wątpię': true };
+  }
+
+  function wikiContent() {
+    var own = WIKI_CONTENT[WIKI_CODE];
+    if (own) return own;
+    var c = enWikiContent('[[:en:User:Alaexis/CNfirmed|CNfirmed]]');
+    c.toolPage = 'en:User:Alaexis/CNfirmed';
+    return c;
+  }
+
   // ---- Providers --------------------------------------------------------
 
   var PROVIDERS = {
@@ -86,9 +262,9 @@
     // pays for it while its Tavily credits last. After that the user's own
     // Tavily key pays for it.
     tavilyhf: {
-      name: 'Tavily + open-weight model',
+      name: tr('Tavily + open-weight model'),
       keyStorage: 'cnfirmed-key-tavily',
-      keyLabel: 'Tavily API key',
+      keyLabel: tr('Tavily API key'),
       keyService: 'Tavily',
       freeSearches: true,
       // The reader of the chosen open-weight model, unless overridden.
@@ -118,8 +294,8 @@
     // Must be in the Worker's HF_ALLOWED_MODELS.
     hf: {
       name: 'Hugging Face',
-      blurb: 'GPT-OSS reads web results, GLM-5.2 finds and checks books. Paid for by the CNfirmed Worker ' +
-        'while its credits last.',
+      blurb: tr('GPT-OSS reads web results, GLM-5.2 finds and checks books. Paid for by the CNfirmed Worker ' +
+        'while its credits last.'),
       reader: 'openai/gpt-oss-20b',
       planner: 'zai-org/GLM-5.2',
       books: 'zai-org/GLM-5.2',
@@ -127,8 +303,8 @@
     },
     // Must be in llm-router's LIFTWING_ALLOWED_MODELS.
     liftwing: {
-      name: 'Qwen 3.8 on Lift Wing',
-      blurb: 'Wikimedia’s own model hosting, through the llm-router tool on Toolforge. Free.',
+      name: tr('Qwen 3.8 on Lift Wing'),
+      blurb: tr('Wikimedia’s own model hosting, through the llm-router tool on Toolforge. Free.'),
       reader: 'llm-qwen38-27b',
       planner: 'llm-qwen38-27b',
       books: 'llm-qwen38-27b',
@@ -161,7 +337,7 @@
 
   function keyLabel(providerId) {
     var p = PROVIDERS[providerId];
-    return p.keyLabel || p.name + ' API key';
+    return p.keyLabel || tr('{name} API key', { name: p.name });
   }
 
   // Someone who never picked a provider gets the one that needs no key,
@@ -194,8 +370,8 @@
 
   var FREE_SPENT_STORAGE = 'cnfirmed-free-searches-spent';
   var FREE_SPENT_FOR_MS = 6 * 60 * 60 * 1000;
-  var NO_FREE_SEARCHES = 'No free web searches left. Add your own Tavily key to keep searching ' +
-    'the web, or switch to Claude, Gemini or OpenAI, which search the web themselves (with your key).';
+  var NO_FREE_SEARCHES = tr('No free web searches left. Add your own Tavily key to keep searching ' +
+    'the web, or switch to Claude, Gemini or OpenAI, which search the web themselves (with your key).');
 
   function freeSearchesSpent() {
     var at = Number(localStorage.getItem(FREE_SPENT_STORAGE)) || 0;
@@ -603,8 +779,8 @@
   function addPickToolLink() {
     if (!mw.util || typeof mw.util.addPortletLink !== 'function') return;
     if (!document.getElementById('mw-content-text')) return;
-    var link = mw.util.addPortletLink('p-tb', '#', 'Find sources for a claim', 't-cnfirmed-pick',
-      'Select text in the article and find sources for it (CNfirmed)');
+    var link = mw.util.addPortletLink('p-tb', '#', tr('Find sources for a claim'), 't-cnfirmed-pick',
+      tr('Select text in the article and find sources for it (CNfirmed)'));
     if (!link) return;
     link.addEventListener('click', function (e) {
       e.preventDefault();
@@ -653,8 +829,8 @@
     badge.type = 'button';
     badge.className = 'cnfirmed-badge';
     badge.setAttribute('data-cn-index', String(i));
-    badge.setAttribute('aria-label', 'Find sources for this claim (CNfirmed)');
-    badge.title = 'Find sources with CNfirmed';
+    badge.setAttribute('aria-label', tr('Find sources for this claim (CNfirmed)'));
+    badge.title = tr('Find sources with CNfirmed');
     badge.appendChild(icon('search'));
     return badge;
   }
@@ -718,8 +894,9 @@
     }[mw.config.get('skin')] || 'p-tb';
     var label = cnSups.length ? 'CNfirmed (' + cnSups.length + ')' : 'CNfirmed';
     var tip = cnSups.length
-      ? 'Find sources for the ' + cnSups.length + ' citation-needed tag(s) on this page'
-      : 'No citation-needed tags here: select text in the article and find sources for it';
+      ? trn('Find sources for the {n} {tag} tag on this page', 'Find sources for the {n} {tag} tags on this page',
+        cnSups.length, { tag: wikiContent().tagName })
+      : tr('No {tag} tags here: select text in the article and find sources for it', { tag: wikiContent().tagName });
     var link = mw.util.addPortletLink(portlet, '#', label, 'ca-cnfirmed', tip) ||
       mw.util.addPortletLink('p-tb', '#', label, 'ca-cnfirmed', tip);
     if (!link) {
@@ -827,13 +1004,16 @@
     for (var i = 0; i < text.length - 1; i++) {
       var ch = text[i];
       if (ch !== '.' && ch !== '!' && ch !== '?') continue;
+      // "St. Louis", "gen. Sikorski": not the end of a sentence.
+      if (ch === '.' && endsListedAbbreviation(text, i)) continue;
       var rest = text.slice(i + 1);
       var ws = rest.match(/^\s+/);
       if (!ws) continue;
       var afterWs = rest.slice(ws[0].length);
-      // Sentence boundary if next chunk starts with capital letter or
-      // open paren/quote — guards against abbreviations like "U.S." or "Dr.".
-      if (afterWs && /^[A-Z(“"]/.test(afterWs)) {
+      // Sentence boundary if next chunk starts with capital letter (in any
+      // script: Łódź, Émile) or open paren/quote — guards against
+      // abbreviations like "U.S." or "Dr.".
+      if (afterWs && /^[\p{Lu}(“"„«]/u.test(afterWs)) {
         lastBoundary = i;
       }
     }
@@ -1042,11 +1222,11 @@
         endBlock = block;
       }
     }
-    if (!block || !endBlock) return { reason: 'Select text in the article’s paragraphs or lists.' };
-    if (block !== endBlock) return { reason: 'Select text within one paragraph.' };
+    if (!block || !endBlock) return { reason: tr('Select text in the article’s paragraphs or lists.') };
+    if (block !== endBlock) return { reason: tr('Select text within one paragraph.') };
     var r = wordRange(range);
     var claim = rangeText(r);
-    if (wordsWithOffsets(claim).length < PICK_MIN_WORDS) return { reason: 'Select at least three words.' };
+    if (wordsWithOffsets(claim).length < PICK_MIN_WORDS) return { reason: tr('Select at least three words.') };
     var lead = document.createRange();
     lead.setStart(block, 0);
     lead.setEnd(r.startContainer, r.startOffset);
@@ -1144,14 +1324,14 @@
     var providerId = getProvider();
     var key = getKey(providerId);
     if (!canSearchWeb(providerId)) {
-      toast(onFreeSearches(providerId) ? NO_FREE_SEARCHES : 'Add your ' + keyLabel(providerId) + ' first');
+      toast(onFreeSearches(providerId) ? NO_FREE_SEARCHES : tr('Add your {key} first', { key: keyLabel(providerId) }));
       openSettings();
       return;
     }
 
     var ctx = claimContexts[i];
     if (!ctx || !ctx.claim) {
-      var msg = 'Could not extract a claim from the surrounding text.';
+      var msg = tr('Could not extract a claim from the surrounding text.');
       state[i] = { status: 'error', error: msg, provider: providerId };
       persist(); renderPanel(i);
       return;
@@ -1204,7 +1384,7 @@
     }, Promise.resolve()).then(function () {
       batch = null;
       renderPanel();
-      toast('CNfirmed: free search finished');
+      toast(tr('CNfirmed: free search finished'));
     });
     return batch.promise;
   }
@@ -1269,7 +1449,7 @@
                 // Free searches running out leaves the rest unsearched.
                 if (!canSearchWeb(providerId)) idx = queue.length;
                 if (idx >= queue.length && inFlight === 0) {
-                  toast(canSearchWeb(providerId) ? 'CNfirmed: web search finished' : NO_FREE_SEARCHES);
+                  toast(canSearchWeb(providerId) ? tr('CNfirmed: web search finished') : NO_FREE_SEARCHES);
                   renderPanel();
                   resolve();
                 } else {
@@ -1520,7 +1700,11 @@
   var HARD_TERMINATORS = '。！？؟۔।॥';
   var ABBREVIATIONS = {};
   ('mr mrs ms dr prof st jr sr vs etc ca approx no nos fig figs vol vols ' +
-   'pp ed eds inc ltd co corp cf al dept univ mt est ave rd').split(' ')
+   'pp ed eds inc ltd co corp cf al dept univ mt est ave rd ' +
+   // Polish ones that come before a name ("św. Jan", "gen. Sikorski",
+   // "(ang. Royal Navy)"). Not "r." or "w." (rok, wiek): they often end one.
+   'św gen płk ppłk kpt por mjr ks abp bp hr inż mgr im ul pl tzw np tj zob ' +
+   'ang łac niem fr ros wł hiszp gr').split(' ')
     .forEach(function (w) { ABBREVIATIONS[w] = true; });
 
   function endsAbbreviation(text, dot) {
@@ -1531,6 +1715,14 @@
     if (word.length === 1 && /\p{Lu}/u.test(word)) return true;
     if (text.charAt(i) === '.') return true;
     return !!ABBREVIATIONS[word.toLowerCase()];
+  }
+
+  // Only the words in ABBREVIATIONS, not initials or dotted acronyms, which
+  // end a sentence often enough ("…in the U.S. The…").
+  function endsListedAbbreviation(text, dot) {
+    var i = dot - 1;
+    while (i >= 0 && /[\p{L}\p{N}]/u.test(text.charAt(i))) i--;
+    return !!ABBREVIATIONS[text.slice(i + 1, dot).toLowerCase()];
   }
 
   function splitSentences(text) {
@@ -1556,7 +1748,7 @@
       var ws = rest.match(/^[ \n\t]+/);
       if (!ws) continue;
       var after = rest.slice(ws[0].length);
-      if (!after || /^[A-ZÀ-ÞА-ЯΑ-Ω(“"'\d[]/.test(after)) {
+      if (!after || /^[\p{Lu}(“"'„«\d[]/u.test(after)) {
         out.push(text.slice(start, j + 1).trim());
         start = j + 1;
         i = j;
@@ -1654,7 +1846,7 @@
     }
     if (j >= masked.length) return true;
     if (cited && spaced) return true;
-    return spaced && /[A-ZÀ-ÞА-ЯΑ-Ω(“"'\d[*]/.test(masked.charAt(j));
+    return spaced && /[\p{Lu}(“"'„«\d[*]/u.test(masked.charAt(j));
   }
 
   function taggedSentenceRange(wikitext, tagStart, tagEnd) {
@@ -2317,7 +2509,7 @@
           var inner = text.slice(i + 2, end - 2);
           var pipe = inner.indexOf('|');
           var name = normaliseTemplateName(pipe >= 0 ? inner.slice(0, pipe) : inner);
-          if (Object.prototype.hasOwnProperty.call(CN_ALIASES, name)) {
+          if (Object.prototype.hasOwnProperty.call(cnAliases(), name)) {
             out.push({ start: i, end: end });
           }
           i = end;
@@ -3953,7 +4145,7 @@
     if (current && current.promise) return current.promise;
     var ctx = claimContexts[index];
     if (!ctx || !ctx.claim) {
-      archiveState[index] = { status: 'error', error: 'Could not extract a claim from the surrounding text.' };
+      archiveState[index] = { status: 'error', error: tr('Could not extract a claim from the surrounding text.') };
       renderPanel(index);
       return Promise.resolve(archiveState[index]);
     }
@@ -5481,6 +5673,9 @@
   // The wiki's own REST and action APIs, as ProveIt calls them.
   var citoidTypeMapPromise = null;
   function citoidTypeMap() {
+    // A wiki that rewrites citations into its own template (localRef) is
+    // given en.wikipedia's, which that rewriting reads.
+    if (wikiContent().citation) return Promise.resolve(CITOID_TYPE_MAP);
     if (!citoidTypeMapPromise) {
       citoidTypeMapPromise = mwApiGet(WIKI_CODE, {
         action: 'query', prop: 'revisions', rvprop: 'content', rvslots: 'main',
@@ -5499,6 +5694,7 @@
   var citoidTemplateMaps = Object.create(null);
   function templateCitoidMap(template) {
     var key = template.toLowerCase();
+    if (wikiContent().citation) return Promise.resolve(BUILTIN_CITOID_MAPS[key] || null);
     if (!citoidTemplateMaps[key]) {
       var builtin = BUILTIN_CITOID_MAPS[key] || null;
       citoidTemplateMaps[key] = mwApiGet(WIKI_CODE, {
@@ -5579,6 +5775,126 @@
     });
   }
 
+  // ---- A citation in the wiki's own template ------------------------------
+  // Citations are made in en.wikipedia's templates ({{cite web}} and the
+  // rest), which Citoid completion, the cache and withRefUrl all work on. A
+  // wiki without those templates gets them rewritten when the <ref> leaves
+  // the panel (refFor): its WIKI_CONTENT entry's `citation` turns one
+  // {{cite …}} into its own template. Other templates in the <ref> (a
+  // citation another wiki used, a <ref name> re-use) are left as they are.
+
+  function localRef(ref) {
+    var convert = wikiContent().citation;
+    if (!ref || !convert) return ref;
+    var out = '';
+    var i = 0;
+    while (i < ref.length) {
+      if (ref.charAt(i) === '{' && ref.charAt(i + 1) === '{') {
+        var end = findTemplateEnd(ref, i);
+        if (end > 0) {
+          var body = ref.slice(i + 2, end - 2);
+          var parsed = parseTemplateBody(body);
+          out += isCiteTemplate(parsed.name) ? convert(parsed) : ref.slice(i, end);
+          i = end;
+          continue;
+        }
+      }
+      out += ref.charAt(i);
+      i++;
+    }
+    return out;
+  }
+
+  // pl.wikipedia's {{Cytuj}}, for every kind of source. Its parameters
+  // (Szablon:Cytuj/opis): authors in one |autor=, "Imię Nazwisko", split by
+  // ";"; a journal's or newspaper's name in |czasopismo=, a website's in
+  // |opublikowany=, an encyclopedia's in |praca=; |dostęp=r for a source that
+  // needs a free account; |język= takes language codes only. Nothing takes
+  // |via=, so it goes.
+  var CYTUJ_PARAMS = {
+    title: 'tytuł', chapter: 'rozdział', contribution: 'rozdział',
+    journal: 'czasopismo', newspaper: 'czasopismo', magazine: 'czasopismo', periodical: 'czasopismo',
+    website: 'opublikowany', work: 'opublikowany', encyclopedia: 'praca', encyclopaedia: 'praca',
+    publisher: 'wydawca', location: 'miejsce', place: 'miejsce', 'publication-place': 'miejsce',
+    date: 'data', year: 'data', 'access-date': 'data dostępu', accessdate: 'data dostępu',
+    volume: 'wolumin', issue: 'numer', number: 'numer', edition: 'wydanie',
+    pages: 's', page: 's', p: 's', pp: 's', series: 'seria', others: 'inni', quote: 'cytat',
+    isbn: 'isbn', issn: 'issn', oclc: 'oclc', doi: 'doi', pmid: 'pmid', pmc: 'pmc', jstor: 'jstor',
+    arxiv: 'arxiv', bibcode: 'bibcode', lccn: 'lccn', ol: 'ol', id: 'id', url: 'url',
+    'archive-url': 'archiwum', archiveurl: 'archiwum', 'archive-date': 'zarchiwizowano', archivedate: 'zarchiwizowano'
+  };
+  var CYTUJ_ACCESS = { registration: 'r', subscription: 'z', limited: 'c' };
+  // Szablon:Cytuj's paramOrder.
+  var CYTUJ_ORDER = ['autor', 'redaktor', 'rozdział', 'tytuł', 'czasopismo', 'data', 'data dostępu', 'isbn',
+    'issn', 'wydanie', 'wolumin', 'numer', 'inni', 'miejsce', 'wydawca', 's', 'praca', 'opublikowany', 'seria',
+    'doi', 'lccn', 'pmid', 'pmc', 'bibcode', 'oclc', 'arxiv', 'jstor', 'ol', 'id', 'url', 'archiwum',
+    'zarchiwizowano', 'cytat', 'język', 'dostęp'];
+
+  // The names in |author=, |author2=, |last=/|first=, |last2=/|first2=…, in
+  // order, as "Imię Nazwisko". With a role, the editor's or translator's
+  // (|editor=, |editor-last=/|editor-first=, |editor2-last=…).
+  function citationNames(named, role) {
+    var whole = new RegExp('^' + (role || 'author') + '(\\d*)$');
+    var part = role
+      ? new RegExp('^' + role + '(\\d*)-(first|given|last|surname)(\\d*)$')
+      : /^(?:author(\d*)-)?(first|given|last|surname)(\d*)$/;
+    var byIndex = {};
+    Object.keys(named).forEach(function (k) {
+      var value = named[k];
+      if (!value) return;
+      var m = whole.exec(k);
+      var at, kind;
+      if (m) { at = m[1]; kind = 'full'; }
+      else if ((m = part.exec(k))) {
+        at = m[1] || m[3];
+        kind = m[2] === 'given' ? 'first' : m[2] === 'surname' ? 'last' : m[2];
+      } else return;
+      var n = Number(at || 1);
+      (byIndex[n] = byIndex[n] || {})[kind] = value;
+    });
+    return Object.keys(byIndex).map(Number).sort(function (a, b) { return a - b; }).map(function (n) {
+      var p = byIndex[n];
+      return p.full ? givenNameFirst(p.full) : [p.first, p.last].filter(Boolean).join(' ');
+    }).filter(Boolean);
+  }
+
+  // "Kowalski, Jan" (as the Internet Archive and many citations give it) as
+  // "Jan Kowalski". Only a plain one: a second comma, a digit ("1920-") or a
+  // long side may be anything else, and stays as written.
+  function givenNameFirst(name) {
+    var m = /^\s*([^,\d]+?)\s*,\s*([^,\d]+?)\s*$/.exec(name);
+    if (!m || m[1].split(/\s+/).length > 3 || m[2].split(/\s+/).length > 3) return name;
+    return m[2] + ' ' + m[1];
+  }
+
+  function toCytuj(parsed) {
+    var named = parsed.named;
+    var out = {};
+    function put(param, value) {
+      if (value && !out[param]) out[param] = value;
+    }
+    put('autor', citationNames(named, null).join('; ') || named.authors || named.vauthors);
+    put('redaktor', citationNames(named, 'editor').join('; '));
+    var translators = citationNames(named, 'translator');
+    if (translators.length) put('inni', translators.join('; ') + ' (tłum.)');
+    Object.keys(named).forEach(function (k) {
+      var value = named[k];
+      if (k === 'url-access') { put('dostęp', CYTUJ_ACCESS[value]); return; }
+      if (k === 'language') {
+        var code = /^([a-z]{2,3})(?:-[a-z0-9]+)*$/i.exec(value);
+        put('język', code ? code[1].toLowerCase() : '');
+        return;
+      }
+      var param = CYTUJ_PARAMS[k];
+      if (!param) return;
+      // A newspaper's name goes with the newspaper, whatever {{cite news}} called it.
+      if (k === 'work' && parsed.name === 'cite news' && !/\./.test(value)) param = 'czasopismo';
+      put(param, value);
+    });
+    var keys = Object.keys(out).sort(function (a, b) { return CYTUJ_ORDER.indexOf(a) - CYTUJ_ORDER.indexOf(b); });
+    return '{{Cytuj |' + keys.map(function (k) { return k + '=' + out[k]; }).join(' |') + '}}';
+  }
+
   // ---- What was found, in one list ---------------------------------------
   // Every search's results become the same kind of item, ranked by how sure
   // we are that the source states the claim — not by which search found it:
@@ -5611,31 +5927,27 @@
     return c.length >= 40 && copyCompare(text).indexOf(c) !== -1;
   }
 
-  function plural(n, word) {
-    return n + ' ' + word + (n === 1 ? '' : 's');
-  }
-
   function webItem(ctx, s, key) {
     var v = s.verdict || {};
     var tier, verdictText;
-    if (v.verdict === 'SUPPORTED') { tier = 'supports'; verdictText = 'Supports the claim'; }
-    else if (v.verdict === 'PARTIALLY SUPPORTED') { tier = 'partial'; verdictText = 'Supports part of the claim'; }
-    else if (v.verdict === 'SOURCE UNAVAILABLE') { tier = 'lead'; verdictText = 'Could not be read'; }
+    if (v.verdict === 'SUPPORTED') { tier = 'supports'; verdictText = tr('Supports the claim'); }
+    else if (v.verdict === 'PARTIALLY SUPPORTED') { tier = 'partial'; verdictText = tr('Supports part of the claim'); }
+    else if (v.verdict === 'SOURCE UNAVAILABLE') { tier = 'lead'; verdictText = tr('Could not be read'); }
     else return null;
     var url = s.source.url;
     var host = hostOf(url);
     var warnings = [];
     if (tier !== 'lead' && copiesClaim(ctx.claim, v.comments)) {
       tier = 'flag';
-      verdictText = 'Probably copied from Wikipedia';
-      warnings.push('The page repeats the article’s sentence word for word, so it is probably ' +
-        'copied from Wikipedia (WP:CIRCULAR). Look for the source it came from.');
+      verdictText = tr('Probably copied from Wikipedia');
+      warnings.push(tr('The page repeats the article’s sentence word for word, so it is probably ' +
+        'copied from Wikipedia (WP:CIRCULAR). Look for the source it came from.'));
     }
     if (isUserUploadHost(url)) {
-      warnings.push(host + ' hosts documents anyone can upload. Cite the original publication instead.');
+      warnings.push(tr('{host} hosts documents anyone can upload. Cite the original publication instead.', { host: host }));
     }
     if (v.reliability === 'low') {
-      warnings.push('Reliability for this claim: low. ' + (v.reliabilityReason || ''));
+      warnings.push(tr('Reliability for this claim: low.') + ' ' + (v.reliabilityReason || ''));
     }
     return {
       key: key,
@@ -5643,12 +5955,12 @@
       verdictText: verdictText,
       title: s.source.title || url,
       url: url,
-      meta: host + ' · web search',
-      quoteLabel: 'From the page:',
+      meta: host + ' · ' + tr('web search'),
+      quoteLabel: tr('From the page:'),
       quote: v.comments || '',
       warnings: warnings,
       note: v.reliability === 'medium' && v.reliabilityReason
-        ? 'Reliability for this claim: medium. ' + v.reliabilityReason : '',
+        ? tr('Reliability for this claim: medium.') + ' ' + v.reliabilityReason : '',
       ref: s.citation && s.citation.ref,
       cite: citoidHolder(s, persist)
     };
@@ -5657,22 +5969,22 @@
   function archiveItem(c, verdict, checkDone, key, terms) {
     var ev = c.evidence || {};
     var tier = verdict === 'supports' ? 'supports' : verdict === 'partial' ? 'partial' : 'lead';
-    var verdictText = verdict === 'supports' ? 'Supports the claim'
-      : verdict === 'partial' ? 'Supports part of the claim'
-      : checkDone ? 'Lead, the check gave no verdict' : 'Lead, not checked';
+    var verdictText = verdict === 'supports' ? tr('Supports the claim')
+      : verdict === 'partial' ? tr('Supports part of the claim')
+      : checkDone ? tr('Lead, the check gave no verdict') : tr('Lead, not checked');
     var words = c.check && c.check.quote;
     // The checked words find the page better than the passage they came from.
     var url = words && terms ? iaViewerUrl(c.url, words, terms) : ev.viewerUrl || c.url;
     var warnings = [];
     if (ev.bundle) {
-      warnings.push('This is one of ' + ev.bundle.books + ' books uploaded together as “' + ev.bundle.title +
-        '”. Check the book’s title, author and publisher before citing it.');
+      warnings.push(tr('This is one of {books} books uploaded together as “{title}”. Check the book’s title, ' +
+        'author and publisher before citing it.', { books: ev.bundle.books, title: ev.bundle.title }));
     }
     var notes = [];
     if (c.check && c.check.reason) notes.push(c.check.reason);
-    notes.push('Find the page in the book and add |page= to the citation.');
+    notes.push(tr('Find the page in the book and add |page= to the citation.'));
     if (ev.year && new Date().getUTCFullYear() - ev.year > 100) {
-      notes.push('Old sources can be outdated (WP:AGEMATTERS).');
+      notes.push(tr('Old sources can be outdated (WP:AGEMATTERS).'));
     }
     return {
       key: key,
@@ -5681,8 +5993,8 @@
       title: c.title,
       url: url,
       meta: ['Internet Archive', ev.year,
-        ev.access === 'borrow' ? 'borrow with a free account' : 'free to read'].filter(Boolean).join(' · '),
-      quoteLabel: words ? 'The words that state it:' : 'Passage:',
+        ev.access === 'borrow' ? tr('borrow with a free account') : tr('free to read')].filter(Boolean).join(' · '),
+      quoteLabel: words ? tr('The words that state it:') : tr('Passage:'),
       // A passage from the whole text is already cut with "…".
       quote: words || (ev.fullText ? c.snippet : '…' + c.snippet + '…'),
       warnings: warnings,
@@ -5716,17 +6028,18 @@
     var ev = c.evidence || {};
     var same = ev.origin === 'same-article';
     var host = c.url ? hostOf(c.url) : '';
-    var where = same ? 'already cited in this article' : 'cited on ' + ev.lang + '.wikipedia';
+    var where = same ? tr('already cited in this article') : tr('cited on {wiki}', { wiki: ev.lang + '.wikipedia' });
     var outcome = same ? 'unchecked' : sisterOutcome(c, checkDone);
     var read = c.source && c.source.verdict;
     var tier = outcome === 'supports' || outcome === 'partial' ? outcome : 'lead';
+    var wiki = ev.lang + '.wikipedia';
     var verdictText = {
-      supports: 'Supports the claim',
-      partial: 'Supports part of the claim',
-      same: 'Cited for this fact on ' + ev.lang + '.wikipedia, source not checked',
-      part: 'Cited for part of this fact on ' + ev.lang + '.wikipedia, source not checked',
-      none: 'Lead, the check gave no verdict'
-    }[outcome] || 'Lead, not checked';
+      supports: tr('Supports the claim'),
+      partial: tr('Supports part of the claim'),
+      same: tr('Cited for this fact on {wiki}, source not checked', { wiki: wiki }),
+      part: tr('Cited for part of this fact on {wiki}, source not checked', { wiki: wiki }),
+      none: tr('Lead, the check gave no verdict')
+    }[outcome] || tr('Lead, not checked');
     var notes = [];
     var warnings = [];
     if (tier !== 'lead') {
@@ -5734,19 +6047,19 @@
       // is probably a copy of Wikipedia.
       if (tier === 'supports' && copiesClaim(claim, read.quote)) {
         tier = 'flag';
-        verdictText = 'Probably copied from Wikipedia';
-        warnings.push('The source repeats the article’s sentence word for word, so it is probably ' +
-          'copied from Wikipedia (WP:CIRCULAR). Look for the source it came from.');
+        verdictText = tr('Probably copied from Wikipedia');
+        warnings.push(tr('The source repeats the article’s sentence word for word, so it is probably ' +
+          'copied from Wikipedia (WP:CIRCULAR). Look for the source it came from.'));
       }
       if (read.reason) notes.push(read.reason);
-      if (c.source.from === 'quote') notes.push('Checked on the passage the citation quotes; the page could not be read.');
+      if (c.source.from === 'quote') notes.push(tr('Checked on the passage the citation quotes; the page could not be read.'));
     } else if (outcome === 'same' || outcome === 'part') {
       if (c.check.reason) notes.push(c.check.reason);
-      if (c.source && c.source.unavailable) notes.push('Could not read the source: ' + c.source.unavailable + '.');
-      else if (read && read.verdict === 'unsupported') notes.push('The part of the source that could be read does not state it.');
-      else if (c.source) notes.push('The check gave no verdict on the source.');
+      if (c.source && c.source.unavailable) notes.push(tr('Could not read the source: {why}.', { why: c.source.unavailable }));
+      else if (read && read.verdict === 'unsupported') notes.push(tr('The part of the source that could be read does not state it.'));
+      else if (c.source) notes.push(tr('The check gave no verdict on the source.'));
     }
-    if (same && /^<ref name=/.test(c.ref || '')) notes.push('Insert re-uses the citation already in the article.');
+    if (same && /^<ref name=/.test(c.ref || '')) notes.push(tr('Insert re-uses the citation already in the article.'));
     return {
       key: key,
       tier: tier,
@@ -5755,8 +6068,8 @@
       url: c.url || null,
       meta: (host ? host + ' · ' : '') + where,
       quoteLabel: tier !== 'lead'
-        ? (c.source.from === 'quote' ? 'From the quoted passage:' : 'From the source:')
-        : same ? 'Cited in this article for:' : 'Cited on ' + ev.lang + '.wikipedia for:',
+        ? (c.source.from === 'quote' ? tr('From the quoted passage:') : tr('From the source:'))
+        : same ? tr('Cited in this article for:') : tr('Cited on {wiki} for:', { wiki: wiki }),
       quote: tier !== 'lead' ? read.quote : truncate(ev.sentence || c.snippet || '', 400),
       warnings: warnings,
       note: notes.join(' '),
@@ -5861,17 +6174,24 @@
     var items = collectItems(i).items;
     var top = items[0];
     var running = st.wiki === 'running' || st.books === 'running' || st.web === 'running';
-    if (top && top.tier === 'supports') return { kind: 'found', text: 'Supported: ' + truncate(top.title, 60) };
+    if (top && top.tier === 'supports') {
+      return { kind: 'found', text: tr('Supported: {title}', { title: truncate(top.title, 60) }) };
+    }
     if (running) {
-      return { kind: 'running', text: 'Searching…' + (items.length ? ' ' + plural(items.length, 'lead') + ' so far' : '') };
+      return {
+        kind: 'running',
+        text: items.length ? trn('Searching… {n} lead so far', 'Searching… {n} leads so far', items.length) : tr('Searching…')
+      };
     }
-    if (top && top.tier === 'partial') return { kind: 'partial', text: 'Supported in part: ' + truncate(top.title, 50) };
-    if (items.length) return { kind: 'leads', text: plural(items.length, 'lead') + ' to check' };
-    if (st.wiki === 'error' || st.books === 'error' || st.web === 'error') return { kind: 'error', text: 'A search failed' };
+    if (top && top.tier === 'partial') {
+      return { kind: 'partial', text: tr('Supported in part: {title}', { title: truncate(top.title, 50) }) };
+    }
+    if (items.length) return { kind: 'leads', text: trn('{n} lead to check', '{n} leads to check', items.length) };
+    if (st.wiki === 'error' || st.books === 'error' || st.web === 'error') return { kind: 'error', text: tr('A search failed') };
     if (st.wiki === 'done' && (st.books === 'done' || st.books === 'none')) {
-      return { kind: 'nothing', text: st.web === 'done' ? 'Nothing found' : 'Nothing on Wikipedia or in books' };
+      return { kind: 'nothing', text: st.web === 'done' ? tr('Nothing found') : tr('Nothing on Wikipedia or in books') };
     }
-    return { kind: 'idle', text: 'Not searched yet' };
+    return { kind: 'idle', text: tr('Not searched yet') };
   }
 
   var BADGE_ICON = {
@@ -5940,7 +6260,7 @@
     root.setAttribute('aria-label', 'CNfirmed');
     root.hidden = true;
     var handle = el('div', 'cnf-resize');
-    handle.title = 'Drag to resize';
+    handle.title = tr('Drag to resize');
     var head = el('div', 'cnf-head');
     var claimBox = el('div', 'cnf-claim');
     var body = el('div', 'cnf-body');
@@ -6126,36 +6446,36 @@
     var head = panel.head;
     head.textContent = '';
     var brand = el('a', 'cnf-brand', 'CNfirmed');
-    brand.href = (mw.util && typeof mw.util.getUrl === 'function')
-      ? mw.util.getUrl('User:Alaexis/CNfirmed') : '/wiki/User:Alaexis/CNfirmed';
-    brand.title = 'About CNfirmed';
+    brand.href = wikiUrl(wikiContent().toolPage);
+    brand.title = tr('About CNfirmed');
     head.appendChild(brand);
     head.appendChild(el('span', 'cnf-spacer'));
 
     if (panelView === 'claim' && currentIndex !== null) {
       var i = currentIndex;
-      var prev = iconButton('prev', 'Previous claim', function () { openClaim(i - 1, true); });
+      var prev = iconButton('prev', tr('Previous claim'), function () { openClaim(i - 1, true); });
       prev.disabled = i === 0;
       var total = claimCount();
-      var count = button('cnf-ib', (i + 1) + ' of ' + total, openOverview, 'All claims on this page');
-      count.setAttribute('aria-label', 'Claim ' + (i + 1) + ' of ' + total + '. Show all claims');
-      var next = iconButton('next', 'Next claim', function () { openClaim(i + 1, true); });
+      var count = button('cnf-ib', tr('{i} of {total}', { i: i + 1, total: total }), openOverview,
+        tr('All claims on this page'));
+      count.setAttribute('aria-label', tr('Claim {i} of {total}. Show all claims', { i: i + 1, total: total }));
+      var next = iconButton('next', tr('Next claim'), function () { openClaim(i + 1, true); });
       next.disabled = i === total - 1;
       head.appendChild(prev);
       head.appendChild(count);
       head.appendChild(next);
     } else {
-      head.appendChild(el('span', 'cnf-title', panelView === 'settings' ? 'Settings'
-        : panelView === 'pick' ? 'Find sources for a claim' : 'All claims'));
+      head.appendChild(el('span', 'cnf-title', panelView === 'settings' ? tr('Settings')
+        : panelView === 'pick' ? tr('Find sources for a claim') : tr('All claims')));
     }
 
-    var gear = iconButton('gear', 'Settings', function () {
+    var gear = iconButton('gear', tr('Settings'), function () {
       if (panelView === 'settings') closeSettings();
       else openSettings();
     });
     gear.setAttribute('aria-pressed', panelView === 'settings' ? 'true' : 'false');
     head.appendChild(gear);
-    head.appendChild(iconButton('close', 'Close', closePanel));
+    head.appendChild(iconButton('close', tr('Close'), closePanel));
   }
 
   function drawClaimBox() {
@@ -6165,33 +6485,34 @@
     if (box.hidden) return;
     var i = currentIndex;
     var ctx = claimContexts[i] || {};
-    var back = button('cnf-back', null, openOverview, 'Back to the list of all claims on this page');
+    var back = button('cnf-back', null, openOverview, tr('Back to the list of all claims on this page'));
     back.appendChild(icon('prev'));
-    back.appendChild(document.createTextNode('All claims'));
+    back.appendChild(document.createTextNode(tr('All claims')));
     box.appendChild(back);
     var top = el('div', 'cnf-claim-top');
     if (ctx.section) top.appendChild(el('span', 'cnf-section', ctx.section));
-    if (ctx.picked) top.appendChild(el('span', 'cnf-chip', 'No tag · picked by you'));
+    if (ctx.picked) top.appendChild(el('span', 'cnf-chip', tr('No tag · picked by you')));
     if (top.firstChild) box.appendChild(top);
-    box.appendChild(el('p', 'cnf-claim-text', ctx.claim || '(no claim text found)'));
+    box.appendChild(el('p', 'cnf-claim-text', ctx.claim || tr('(no claim text found)')));
     if (ctx.picked && ctx.cites && ctx.cites.length) {
-      box.appendChild(el('p', 'cnf-cites', 'Already cites ' + ctx.cites.join('') +
-        '. That source is left out of the leads; a new <ref> goes after it.'));
+      box.appendChild(el('p', 'cnf-cites', tr('Already cites {refs}. That source is left out of the leads; ' +
+        'a new <ref> goes after it.', { refs: ctx.cites.join('') })));
     }
     var acts = el('div', 'cnf-claim-acts');
-    acts.appendChild(button('cnf-linkbtn', 'Show in article', function () { showInArticle(i); }));
+    acts.appendChild(button('cnf-linkbtn', tr('Show in article'), function () { showInArticle(i); }));
+    var tagName = wikiContent().tagName;
     if (ctx.picked) {
-      acts.appendChild(button('cnf-linkbtn', 'Add {{cn}}', function () { tagClaimInEditor(i); },
-        'Open the section editor in a new tab with {{citation needed}} after this text, for you to review and save'));
+      acts.appendChild(button('cnf-linkbtn', tr('Add {tag}', { tag: tagName }), function () { tagClaimInEditor(i); },
+        tr('Open the section editor in a new tab with {tag} after this text, for you to review and save', { tag: tagName })));
       box.appendChild(acts);
       return;
     }
-    acts.appendChild(button('cnf-linkbtn', 'Edit sentence', function () {
+    acts.appendChild(button('cnf-linkbtn', tr('Edit sentence'), function () {
       editClaimInEditor(i, 'select');
-    }, 'Open the section editor in a new tab with this sentence selected, to reword or correct it'));
-    acts.appendChild(button('cnf-linkbtn', 'Remove sentence', function () {
+    }, tr('Open the section editor in a new tab with this sentence selected, to reword or correct it')));
+    acts.appendChild(button('cnf-linkbtn', tr('Remove sentence'), function () {
       editClaimInEditor(i, 'remove');
-    }, 'Open the section editor in a new tab with this sentence already taken out, for you to review and save'));
+    }, tr('Open the section editor in a new tab with this sentence already taken out, for you to review and save')));
     box.appendChild(acts);
   }
 
@@ -6204,14 +6525,19 @@
     var headline = null;
     if (!(items.length && items[0].tier === 'supports')) {
       if (running) {
-        headline = { busy: true, text: items.length ? 'Still searching. ' + plural(items.length, 'lead') + ' so far.' : 'Searching…' };
+        headline = {
+          busy: true,
+          text: items.length
+            ? trn('Still searching. {n} lead so far.', 'Still searching. {n} leads so far.', items.length)
+            : tr('Searching…')
+        };
       } else if (items.length) {
         headline = {
-          text: items[0].tier === 'partial' ? 'Nothing supports the whole claim yet.'
-            : 'No confirmed source yet. ' + plural(items.length, 'lead') + ' to check.'
+          text: items[0].tier === 'partial' ? tr('Nothing supports the whole claim yet.')
+            : trn('No confirmed source yet. {n} lead to check.', 'No confirmed source yet. {n} leads to check.', items.length)
         };
       } else {
-        headline = { text: st.web === 'done' ? 'Nothing found for this claim.' : 'Nothing on Wikipedia or in books.' };
+        headline = { text: st.web === 'done' ? tr('Nothing found for this claim.') : tr('Nothing on Wikipedia or in books.') };
       }
     }
     if (headline) {
@@ -6224,24 +6550,25 @@
     if (!items.length && isPicked(i) && st.wiki === 'done' && (st.books === 'done' || st.books === 'none') &&
         st.web !== 'running' && st.web !== 'error') {
       var tagBox = el('div', 'cnf-box');
-      tagBox.appendChild(el('div', 'cnf-box-title', 'Tag it so others can look'));
-      tagBox.appendChild(el('p', null, 'Adds ' + citationNeededTag() + ' after this text, in the section editor, ' +
-        'for you to review and save.'));
-      tagBox.appendChild(button('cnf-btn cnf-btn-pri', 'Add {{citation needed}}', function () { tagClaimInEditor(i); }));
+      tagBox.appendChild(el('div', 'cnf-box-title', tr('Tag it so others can look')));
+      tagBox.appendChild(el('p', null, tr('Adds {tag} after this text, in the section editor, for you to review and save.',
+        { tag: citationNeededTag() })));
+      tagBox.appendChild(button('cnf-btn cnf-btn-pri', tr('Add {tag}', { tag: wikiContent().tagName }),
+        function () { tagClaimInEditor(i); }));
       pad.appendChild(tagBox);
     }
 
     if (items.length) {
       var section = el('section');
-      section.setAttribute('aria-label', 'Sources found');
-      section.appendChild(el('h2', 'cnf-label', 'Found · ' + items.length));
+      section.setAttribute('aria-label', tr('Sources found'));
+      section.appendChild(el('h2', 'cnf-label', tr('Found · {n}', { n: items.length })));
       var openKey = Object.prototype.hasOwnProperty.call(openItemKey, i) ? openItemKey[i] : items[0].key;
       var limit = showAllItems[i] ? items.length : 5;
       items.slice(0, limit).forEach(function (item) {
         section.appendChild(drawItem(i, item, item.key === openKey));
       });
       if (items.length > limit) {
-        section.appendChild(button('cnf-linkbtn', 'Show ' + (items.length - limit) + ' more', function () {
+        section.appendChild(button('cnf-linkbtn', tr('Show {n} more', { n: items.length - limit }), function () {
           showAllItems[i] = true;
           drawPanel();
         }));
@@ -6298,14 +6625,15 @@
       // Look the record up now, so the buttons usually have the full
       // citation by the time they are clicked.
       if (item.cite) completeHeldCitation(item.cite);
-      actions.appendChild(button('cnf-btn cnf-btn-pri', 'Insert in editor', function () {
+      actions.appendChild(button('cnf-btn cnf-btn-pri', tr('Insert in editor'), function () {
         insertInEditor(i, item);
-      }, isPicked(i) ? 'Open the section editor in a new tab with this <ref> after the selected text'
-        : 'Open the section editor in a new tab with this <ref> in place of the {{citation needed}} tag'));
-      actions.appendChild(button('cnf-btn', 'Copy <ref>', function () { refFor(item).then(copyRef); }));
+      }, isPicked(i) ? tr('Open the section editor in a new tab with this <ref> after the selected text')
+        : tr('Open the section editor in a new tab with this <ref> in place of the {tag} tag',
+          { tag: wikiContent().tagName })));
+      actions.appendChild(button('cnf-btn', tr('Copy <ref>'), function () { refFor(item).then(copyRef); }));
     }
     if (item.url) {
-      var open = el('a', 'cnf-open', 'Open source');
+      var open = el('a', 'cnf-open', tr('Open source'));
       open.href = item.url;
       open.target = '_blank';
       open.rel = 'noopener';
@@ -6317,10 +6645,11 @@
     return wrap;
   }
 
+  // The <ref> as it goes into the article, in the wiki's own templates.
   function refFor(item) {
-    if (!item.cite) return Promise.resolve(item.ref);
+    if (!item.cite) return Promise.resolve(localRef(item.ref));
     return completeHeldCitation(item.cite).then(function (citation) {
-      return item.refUrl ? withRefUrl(citation.ref, item.refUrl) : citation.ref;
+      return localRef(item.refUrl ? withRefUrl(citation.ref, item.refUrl) : citation.ref);
     });
   }
 
@@ -6336,8 +6665,8 @@
 
   function copyRef(ref) {
     navigator.clipboard.writeText(ref).then(function () {
-      toast('Copied <ref> to clipboard');
-    }, function () { toast('Copy failed'); });
+      toast(tr('Copied <ref> to clipboard'));
+    }, function () { toast(tr('Copy failed')); });
   }
 
   function sourceRow(name, where, stateName, result, actionLabel, onAction, title) {
@@ -6359,76 +6688,89 @@
   }
 
   function webCostNote(providerId) {
-    if (onFreeSearches(providerId)) return 'One free search';
-    return providerId === 'tavilyhf' ? 'One search, billed to your Tavily key' : 'One API call, billed to your key';
+    if (onFreeSearches(providerId)) return tr('One free search');
+    return providerId === 'tavilyhf' ? tr('One search, billed to your Tavily key') : tr('One API call, billed to your key');
+  }
+
+  // "3 leads: 1 in this article, 2 cited for another fact"
+  function countLine(total, parts) {
+    return parts.length ? tr('{total}: {details}', { total: total, details: trList(parts) }) : total;
   }
 
   // Where it looked, and the only place a search is started by hand.
   function drawSearched(i, st, counts) {
     var section = el('section');
-    section.setAttribute('aria-label', 'Where CNfirmed looked');
-    section.appendChild(el('h2', 'cnf-label', 'Searched'));
+    section.setAttribute('aria-label', tr('Where CNfirmed looked'));
+    section.appendChild(el('h2', 'cnf-label', tr('Searched')));
     var retry = function () { startClaim(i, true); };
+    var WIKIPEDIA = tr('Wikipedia');
+    var BOOKS = tr('Books');
+    var WEB = tr('Web');
+    var RETRY = tr('Retry');
 
     var w = wikiState[i] || {};
-    var wikiWhere = 'this article and other languages';
+    var wikiWhere = tr('this article and other languages');
     var kc = counts.wiki;
     if (st.wiki === 'done' && w.check && w.check.status === 'error') {
-      section.appendChild(sourceRow('Wikipedia', wikiWhere, 'error',
-        'Found ' + plural(kc.total, 'lead') + ', but the check of the other-language ones failed: ' +
-        w.check.error, 'Retry', function () { checkWikiStage(i); }));
+      section.appendChild(sourceRow(WIKIPEDIA, wikiWhere, 'error',
+        trn('Found {n} lead, but the check of the other-language ones failed: {error}',
+          'Found {n} leads, but the check of the other-language ones failed: {error}', kc.total, { error: w.check.error }),
+        RETRY, function () { checkWikiStage(i); }));
     } else if (st.wiki === 'done') {
       var parts = [];
-      if (kc && kc.sameArticle) parts.push(kc.sameArticle + ' in this article');
-      if (kc && kc.supports) parts.push(kc.supports + ' support' + (kc.supports === 1 ? 's' : '') + ' it');
-      if (kc && kc.partial) parts.push(kc.partial + ' in part');
-      if (kc && kc.same) parts.push(kc.same + ' cited for this fact elsewhere, source not checked');
-      if (kc && kc.unsupported) parts.push(kc.unsupported + ' don’t state it');
-      if (kc && kc.other) parts.push(kc.other + ' cited for another fact');
-      if (kc && kc.unchecked) parts.push(kc.unchecked + ' not checked');
-      section.appendChild(sourceRow('Wikipedia', wikiWhere, 'done', kc && kc.total
-        ? plural(kc.total, 'lead') + ': ' + parts.join(', ')
-        : 'Nothing in this article or other languages'));
+      if (kc && kc.sameArticle) parts.push(tr('{n} in this article', { n: kc.sameArticle }));
+      if (kc && kc.supports) parts.push(trn('{n} supports it', '{n} support it', kc.supports));
+      if (kc && kc.partial) parts.push(tr('{n} in part', { n: kc.partial }));
+      if (kc && kc.same) parts.push(tr('{n} cited for this fact elsewhere, source not checked', { n: kc.same }));
+      if (kc && kc.unsupported) parts.push(trn('{n} doesn’t state it', '{n} don’t state it', kc.unsupported));
+      if (kc && kc.other) parts.push(tr('{n} cited for another fact', { n: kc.other }));
+      if (kc && kc.unchecked) parts.push(tr('{n} not checked', { n: kc.unchecked }));
+      section.appendChild(sourceRow(WIKIPEDIA, wikiWhere, 'done', kc && kc.total
+        ? countLine(trn('{n} lead', '{n} leads', kc.total), parts)
+        : tr('Nothing in this article or other languages')));
     } else if (st.wiki === 'running' && w.status === 'done') {
-      section.appendChild(sourceRow('Wikipedia', wikiWhere, 'running', 'Checking ' +
-        plural((w.candidates || []).filter(isSisterLead).length, 'other-language lead') +
-        ' and reading their sources…'));
+      section.appendChild(sourceRow(WIKIPEDIA, wikiWhere, 'running',
+        trn('Checking {n} other-language lead and reading its source…',
+          'Checking {n} other-language leads and reading their sources…',
+          (w.candidates || []).filter(isSisterLead).length)));
     } else if (st.wiki === 'error') {
-      section.appendChild(sourceRow('Wikipedia', wikiWhere, 'error', 'Failed: ' + w.error, 'Retry', retry));
+      section.appendChild(sourceRow(WIKIPEDIA, wikiWhere, 'error', tr('Failed: {error}', { error: w.error }), RETRY, retry));
     } else {
-      section.appendChild(sourceRow('Wikipedia', wikiWhere, 'running', 'Looking for citations…'));
+      section.appendChild(sourceRow(WIKIPEDIA, wikiWhere, 'running', tr('Looking for citations…')));
     }
 
     var a = archiveState[i] || {};
     var funnel = a.funnel ? archiveFunnelLine(a.funnel) : '';
     if (st.books === 'none') {
-      section.appendChild(sourceRow('Books', 'Internet Archive', 'done',
-        'Nothing in the claim to search for: no number, name or key phrase'));
+      section.appendChild(sourceRow(BOOKS, 'Internet Archive', 'done',
+        tr('Nothing in the claim to search for: no number, name or key phrase')));
     } else if (st.books === 'running') {
       var checking = a.status === 'done';
-      section.appendChild(sourceRow('Books', 'Internet Archive', 'running', checking
-        ? 'Checking ' + plural((a.candidates || []).length, 'book') + ' against the claim…'
-        : 'Searching digitised books…', null, null, funnel));
+      section.appendChild(sourceRow(BOOKS, 'Internet Archive', 'running', checking
+        ? trn('Checking {n} book against the claim…', 'Checking {n} books against the claim…', (a.candidates || []).length)
+        : tr('Searching digitised books…'), null, null, funnel));
     } else if (st.books === 'error') {
-      section.appendChild(sourceRow('Books', 'Internet Archive', 'error', 'Failed: ' + a.error, 'Retry', function () {
-        runBooks(i, true).then(function () { renderPanel(i); });
-      }));
+      section.appendChild(sourceRow(BOOKS, 'Internet Archive', 'error', tr('Failed: {error}', { error: a.error }), RETRY,
+        function () {
+          runBooks(i, true).then(function () { renderPanel(i); });
+        }));
     } else if (st.books === 'done' && a.check && a.check.status === 'error') {
-      section.appendChild(sourceRow('Books', 'Internet Archive', 'error',
-        'Found ' + plural(a.candidates.length, 'book') + ', but the check failed: ' + a.check.error,
-        'Retry', function () { checkArchiveStage(i); }, funnel));
+      section.appendChild(sourceRow(BOOKS, 'Internet Archive', 'error',
+        trn('Found {n} book, but the check failed: {error}', 'Found {n} books, but the check failed: {error}',
+          a.candidates.length, { error: a.check.error }),
+        RETRY, function () { checkArchiveStage(i); }, funnel));
     } else if (st.books === 'done') {
       var b = counts.books;
-      var parts = [];
-      if (b && b.supports) parts.push(b.supports + ' support' + (b.supports === 1 ? 's' : '') + ' it');
-      if (b && b.partial) parts.push(b.partial + ' in part');
-      if (b && b.rejected) parts.push(b.rejected + ' don’t state it');
-      if (b && b.unclear) parts.push(b.unclear + ' unclear');
-      section.appendChild(sourceRow('Books', 'Internet Archive', 'done', b && b.total
-        ? plural(b.total, 'book') + ': ' + parts.join(', ')
-        : 'No book matches the claim', null, null, funnel));
+      var bookParts = [];
+      if (b && b.supports) bookParts.push(trn('{n} supports it', '{n} support it', b.supports));
+      if (b && b.partial) bookParts.push(tr('{n} in part', { n: b.partial }));
+      if (b && b.rejected) bookParts.push(trn('{n} doesn’t state it', '{n} don’t state it', b.rejected));
+      if (b && b.unclear) bookParts.push(tr('{n} unclear', { n: b.unclear }));
+      section.appendChild(sourceRow(BOOKS, 'Internet Archive', 'done', b && b.total
+        ? countLine(trn('{n} book', '{n} books', b.total), bookParts)
+        : tr('No book matches the claim'), null, null, funnel));
     } else {
-      section.appendChild(sourceRow('Books', 'Internet Archive', 'idle', 'Not searched yet', 'Search', function () {
+      section.appendChild(sourceRow(BOOKS, 'Internet Archive', 'idle', tr('Not searched yet'), tr('Search'), function () {
         runBooks(i).then(function () { renderPanel(i); });
       }));
     }
@@ -6437,25 +6779,27 @@
     var providerId = st.web === 'idle' ? getProvider() : (s.provider || getProvider());
     var webWhere = PROVIDERS[providerId] ? PROVIDERS[providerId].name : providerId;
     if (st.web === 'running') {
-      section.appendChild(sourceRow('Web', webWhere, 'running', 'Searching the web…'));
+      section.appendChild(sourceRow(WEB, webWhere, 'running', tr('Searching the web…')));
     } else if (st.web === 'error') {
-      section.appendChild(sourceRow('Web', webWhere, 'error', 'Failed: ' + s.error, 'Retry', function () { runOne(i); }));
+      section.appendChild(sourceRow(WEB, webWhere, 'error', tr('Failed: {error}', { error: s.error }), RETRY,
+        function () { runOne(i); }));
     } else if (st.web === 'done') {
       var c = counts.web;
       var bits = [];
-      if (c && c.supports) bits.push(c.supports + ' support' + (c.supports === 1 ? 's' : '') + ' it');
-      if (c && c.partial) bits.push(c.partial + ' in part');
-      if (c && c.copies) bits.push(c.copies + ' probably copied from Wikipedia');
-      if (c && c.rejected) bits.push(c.rejected + ' don’t support it');
-      section.appendChild(sourceRow('Web', webWhere, 'done', c && c.total
-        ? plural(c.total, 'result') + ': ' + bits.join(', ')
-        : 'No usable source found'));
+      if (c && c.supports) bits.push(trn('{n} supports it', '{n} support it', c.supports));
+      if (c && c.partial) bits.push(tr('{n} in part', { n: c.partial }));
+      if (c && c.copies) bits.push(tr('{n} probably copied from Wikipedia', { n: c.copies }));
+      if (c && c.rejected) bits.push(trn('{n} doesn’t support it', '{n} don’t support it', c.rejected));
+      section.appendChild(sourceRow(WEB, webWhere, 'done', c && c.total
+        ? countLine(trn('{n} result', '{n} results', c.total), bits)
+        : tr('No usable source found')));
     } else if (canSearchWeb(providerId)) {
-      section.appendChild(sourceRow('Web', webWhere, 'idle', webCostNote(providerId), 'Search', function () { runOne(i); }));
+      section.appendChild(sourceRow(WEB, webWhere, 'idle', webCostNote(providerId), tr('Search'), function () { runOne(i); }));
     } else if (onFreeSearches(providerId)) {
-      section.appendChild(sourceRow('Web', webWhere, 'idle', NO_FREE_SEARCHES, 'Add key', openSettings));
+      section.appendChild(sourceRow(WEB, webWhere, 'idle', NO_FREE_SEARCHES, tr('Add key'), openSettings));
     } else {
-      section.appendChild(sourceRow('Web', webWhere, 'idle', 'Needs a ' + keyLabel(providerId), 'Add key', openSettings));
+      section.appendChild(sourceRow(WEB, webWhere, 'idle', tr('Needs a {key}', { key: keyLabel(providerId) }), tr('Add key'),
+        openSettings));
     }
     return section;
   }
@@ -6480,38 +6824,42 @@
     var head = el('div');
     head.appendChild(el('div', 'cnf-ov-title', String(pageTitle).replace(/_/g, ' ')));
     var bits = [];
-    if (tally.found) bits.push(tally.found + ' supported');
-    if (tally.partial) bits.push(tally.partial + ' supported in part');
-    if (tally.leads) bits.push(tally.leads + ' with leads');
-    if (tally.nothing) bits.push(tally.nothing + ' with nothing found');
-    if (tally.running) bits.push(tally.running + ' searching');
-    if (tally.error) bits.push(tally.error + ' failed');
-    if (tally.idle) bits.push(tally.idle + ' not searched yet');
+    if (tally.found) bits.push(tr('{n} supported', { n: tally.found }));
+    if (tally.partial) bits.push(tr('{n} supported in part', { n: tally.partial }));
+    if (tally.leads) bits.push(tr('{n} with leads', { n: tally.leads }));
+    if (tally.nothing) bits.push(tr('{n} with nothing found', { n: tally.nothing }));
+    if (tally.running) bits.push(tr('{n} searching', { n: tally.running }));
+    if (tally.error) bits.push(tr('{n} failed', { n: tally.error }));
+    if (tally.idle) bits.push(tr('{n} not searched yet', { n: tally.idle }));
     var summary = cnSups.length
-      ? plural(cnSups.length, 'claim') + (cnSups.length === 1 ? ' needs' : ' need') + ' a citation' +
-        (bits.length ? ': ' + bits.join(', ') : '') + '.'
-      : 'No {{citation needed}} tags on this page.';
-    if (pickedCount) summary += ' You picked ' + pickedCount + (cnSups.length ? ' more.' : '.');
+      ? (bits.length
+        ? trn('{n} claim needs a citation: {details}.', '{n} claims need a citation: {details}.', cnSups.length,
+          { details: trList(bits) })
+        : trn('{n} claim needs a citation.', '{n} claims need a citation.', cnSups.length))
+      : tr('No {tag} tags on this page.', { tag: wikiContent().tagName });
+    if (pickedCount) {
+      summary += ' ' + (cnSups.length ? tr('You picked {n} more.', { n: pickedCount }) : tr('You picked {n}.', { n: pickedCount }));
+    }
     head.appendChild(el('p', 'cnf-ov-summary', summary));
     pad.appendChild(head);
 
     if (batch) {
-      var busy = button('cnf-btn cnf-btn-pri', 'Searching… ' + batch.done + ' of ' + batch.total);
+      var busy = button('cnf-btn cnf-btn-pri', tr('Searching… {done} of {total}', { done: batch.done, total: batch.total }));
       busy.disabled = true;
       pad.appendChild(busy);
     } else if (unsearched) {
       var start = el('div');
-      start.appendChild(button('cnf-btn cnf-btn-pri', 'Find sources for all (free)', findAllFree));
-      start.appendChild(el('p', 'cnf-ov-summary', 'Wikipedia and Internet Archive books. No key needed.'));
+      start.appendChild(button('cnf-btn cnf-btn-pri', tr('Find sources for all (free)'), findAllFree));
+      start.appendChild(el('p', 'cnf-ov-summary', tr('Wikipedia and Internet Archive books. No key needed.')));
       pad.appendChild(start);
     }
 
     var list = el('div');
     var groups = pickedCount && cnSups.length;
-    if (groups) list.appendChild(el('h2', 'cnf-label', 'Tagged · ' + cnSups.length));
+    if (groups) list.appendChild(el('h2', 'cnf-label', tr('Tagged · {n}', { n: cnSups.length })));
     statuses.forEach(function (st, k) {
       if (groups && k === cnSups.length) {
-        list.appendChild(el('h2', 'cnf-label cnf-group-label', 'Picked by you · ' + pickedCount));
+        list.appendChild(el('h2', 'cnf-label cnf-group-label', tr('Picked by you · {n}', { n: pickedCount })));
       }
       var row = button('cnf-ov-row', null, function () { openClaim(k, true); });
       row.setAttribute('data-kind', st.kind);
@@ -6519,7 +6867,7 @@
       var glyph = el('span', 'cnf-glyph');
       glyph.appendChild(icon(OVERVIEW_ICON[st.kind]));
       var main = el('span', 'cnf-row-main');
-      main.appendChild(el('span', 'cnf-ov-text', (claimContexts[k] && claimContexts[k].claim) || '(no claim text found)'));
+      main.appendChild(el('span', 'cnf-ov-text', (claimContexts[k] && claimContexts[k].claim) || tr('(no claim text found)')));
       main.appendChild(el('span', 'cnf-ov-status', st.text));
       row.appendChild(glyph);
       row.appendChild(main);
@@ -6532,22 +6880,28 @@
       var providerId = getProvider();
       var canSearch = canSearchWeb(providerId);
       var n = forWeb.length;
-      var searches = n + (n === 1 ? ' search' : ' searches') + ' with ' + PROVIDERS[providerId].name;
+      var withName = { provider: PROVIDERS[providerId].name };
       var box = el('div', 'cnf-box');
-      box.appendChild(el('div', 'cnf-box-title', 'Search the web for the ' + plural(n, 'claim') + ' with nothing'));
+      box.appendChild(el('div', 'cnf-box-title', trn('Search the web for the {n} claim with nothing',
+        'Search the web for the {n} claims with nothing', n)));
       box.appendChild(el('p', null, !canSearch
-        ? (onFreeSearches(providerId) ? NO_FREE_SEARCHES : 'Needs a ' + keyLabel(providerId) + '.')
+        ? (onFreeSearches(providerId) ? NO_FREE_SEARCHES : tr('Needs a {key}.', { key: keyLabel(providerId) }))
         : onFreeSearches(providerId)
-          ? searches + ', free while CNfirmed’s shared searches last.'
-          : searches + ', billed to your ' + (providerId === 'tavilyhf' ? 'Tavily key.' : 'API key.')));
-      box.appendChild(button('cnf-btn cnf-btn-pri', canSearch ? 'Search the web (' + n + ')' : 'Add key',
+          ? trn('{n} search with {provider}, free while CNfirmed’s shared searches last.',
+            '{n} searches with {provider}, free while CNfirmed’s shared searches last.', n, withName)
+          : providerId === 'tavilyhf'
+            ? trn('{n} search with {provider}, billed to your Tavily key.',
+              '{n} searches with {provider}, billed to your Tavily key.', n, withName)
+            : trn('{n} search with {provider}, billed to your API key.',
+              '{n} searches with {provider}, billed to your API key.', n, withName)));
+      box.appendChild(button('cnf-btn cnf-btn-pri', canSearch ? tr('Search the web ({n})', { n: n }) : tr('Add key'),
         canSearch ? searchWebForNothing : openSettings));
       pad.appendChild(box);
     }
 
     var more = el('div', 'cnf-ov-foot');
-    more.appendChild(button('cnf-linkbtn', 'Find sources for a claim with no tag', startPicking,
-      'Select text in the article and find sources for it'));
+    more.appendChild(button('cnf-linkbtn', tr('Find sources for a claim with no tag'), startPicking,
+      tr('Select text in the article and find sources for it')));
     pad.appendChild(more);
   }
 
@@ -6555,49 +6909,51 @@
   function drawPick(pad) {
     var p = picking.pick;
     var box = el('div', 'cnf-box cnf-pick');
-    box.appendChild(el('div', 'cnf-box-title', 'Select the text you want a source for'));
-    box.appendChild(el('p', null, 'Select it in the article, then click Find sources. ' +
-      'A whole sentence works best; a fact within one works too.'));
+    box.appendChild(el('div', 'cnf-box-title', tr('Select the text you want a source for')));
+    box.appendChild(el('p', null, tr('Select it in the article, then click Find sources. ' +
+      'A whole sentence works best; a fact within one works too.')));
     if (p) {
       var quote = el('div', 'cnf-quote');
-      quote.appendChild(el('span', 'cnf-quote-label', p.tag >= 0 ? 'Already tagged:' : 'Selected:'));
+      quote.appendChild(el('span', 'cnf-quote-label', p.tag >= 0 ? tr('Already tagged:') : tr('Selected:')));
       quote.appendChild(document.createTextNode(truncate(p.claim, 400)));
       box.appendChild(quote);
     } else if (picking.reason) {
       box.appendChild(el('p', 'cnf-pick-reason', picking.reason));
     }
     var acts = el('div', 'cnf-actions');
-    var go = button('cnf-btn cnf-btn-pri', p && p.tag >= 0 ? 'Open the tagged claim' : 'Find sources', usePick);
+    var go = button('cnf-btn cnf-btn-pri', p && p.tag >= 0 ? tr('Open the tagged claim') : tr('Find sources'), usePick);
     go.disabled = !p;
     acts.appendChild(go);
-    acts.appendChild(button('cnf-btn', 'Cancel', cancelPicking));
+    acts.appendChild(button('cnf-btn', tr('Cancel'), cancelPicking));
     box.appendChild(acts);
     pad.appendChild(box);
-    if (!cnSups.length) {
-      var hint = el('p', 'cnf-ov-summary', 'Looking for tagged claims instead? ');
-      var cat = el('a', null, 'Category:All articles with unsourced statements');
-      cat.href = (mw.util && typeof mw.util.getUrl === 'function')
-        ? mw.util.getUrl('Category:All_articles_with_unsourced_statements')
-        : '/wiki/Category:All_articles_with_unsourced_statements';
+    var category = wikiContent().unsourcedCategory;
+    if (!cnSups.length && category) {
+      // "{category}" splits the sentence around the link.
+      var hint = el('p', 'cnf-ov-summary');
+      var around = tr('Looking for tagged claims instead? {category} lists every article that has one.').split('{category}');
+      var cat = el('a', null, category);
+      cat.href = wikiUrl(category);
+      hint.appendChild(document.createTextNode(around[0]));
       hint.appendChild(cat);
-      hint.appendChild(document.createTextNode(' lists every article that has one.'));
+      hint.appendChild(document.createTextNode(around.slice(1).join('')));
       pad.appendChild(hint);
     }
   }
 
   var PROVIDER_BLURBS = {
-    claude: 'Anthropic. Uses your API key.',
-    gemini: 'Google. Uses your API key.',
-    openai: 'Uses your API key.',
-    tavilyhf: 'Tavily searches, the open-weight model below reads the results. Free while CNfirmed’s ' +
-      'shared searches last; then uses your Tavily key.'
+    claude: tr('Anthropic. Uses your API key.'),
+    gemini: tr('Google. Uses your API key.'),
+    openai: tr('Uses your API key.'),
+    tavilyhf: tr('Tavily searches, the open-weight model below reads the results. Free while CNfirmed’s ' +
+      'shared searches last; then uses your Tavily key.')
   };
 
   function drawSettings(pad) {
     var current = getProvider();
 
     var field = el('fieldset', 'cnf-field');
-    field.appendChild(el('legend', 'cnf-field-label', 'Web search'));
+    field.appendChild(el('legend', 'cnf-field-label', tr('Web search')));
     Object.keys(PROVIDERS).forEach(function (id) {
       var label = el('label', 'cnf-radio');
       if (id === current) label.setAttribute('data-checked', '');
@@ -6622,7 +6978,9 @@
     var p = PROVIDERS[current];
     var hasKey = !!getKey(current);
     var keyBlock = el('div');
-    var keyName = el('label', 'cnf-field-label', keyLabel(current) + (p.freeSearches ? ' (optional)' : ''));
+    // A heading, while a key's name is written to go mid-sentence ("klucz API Tavily").
+    var keyHeading = p.freeSearches ? tr('{key} (optional)', { key: keyLabel(current) }) : keyLabel(current);
+    var keyName = el('label', 'cnf-field-label', keyHeading.charAt(0).toUpperCase() + keyHeading.slice(1));
     keyName.htmlFor = 'cnfirmed-key';
     var row = el('div', 'cnf-keyrow');
     var input = el('input', 'cnf-input');
@@ -6630,11 +6988,11 @@
     input.id = 'cnfirmed-key';
     input.autocomplete = 'off';
     input.spellcheck = false;
-    input.placeholder = hasKey ? 'Saved. Paste a new key to replace it' : 'Paste your key';
-    var save = button('cnf-btn cnf-btn-pri', 'Save', function () {
-      if (!input.value.trim()) { toast('Paste a key first'); return; }
+    input.placeholder = hasKey ? tr('Saved. Paste a new key to replace it') : tr('Paste your key');
+    var save = button('cnf-btn cnf-btn-pri', tr('Save'), function () {
+      if (!input.value.trim()) { toast(tr('Paste a key first')); return; }
       setKey(current, input.value);
-      toast(keyLabel(current) + ' saved');
+      toast(tr('{key} saved', { key: keyLabel(current) }));
       drawPanel();
     });
     input.addEventListener('keydown', function (e) {
@@ -6646,14 +7004,15 @@
     keyBlock.appendChild(row);
     if (p.freeSearches && !hasKey) {
       keyBlock.appendChild(el('p', 'cnf-note', freeSearchesSpent() ? NO_FREE_SEARCHES
-        : 'Not needed while CNfirmed’s free searches last. Add one to search on your own Tavily credits.'));
+        : tr('Not needed while CNfirmed’s free searches last. Add one to search on your own Tavily credits.')));
     }
-    keyBlock.appendChild(el('p', 'cnf-note', 'Kept in this browser’s localStorage. Sent only to ' +
-      (p.keyService || p.name) + (p.keyService ? ', through the CNfirmed proxy.' : '.')));
+    keyBlock.appendChild(el('p', 'cnf-note', p.keyService
+      ? tr('Kept in this browser’s localStorage. Sent only to {service}, through the CNfirmed proxy.', { service: p.keyService })
+      : tr('Kept in this browser’s localStorage. Sent only to {service}.', { service: p.name })));
     if (hasKey) {
-      keyBlock.appendChild(button('cnf-linkbtn', 'Remove key', function () {
+      keyBlock.appendChild(button('cnf-linkbtn', tr('Remove key'), function () {
         setKey(current, '');
-        toast(keyLabel(current) + ' removed');
+        toast(tr('{key} removed', { key: keyLabel(current) }));
         drawPanel();
       }));
     }
@@ -6661,9 +7020,9 @@
 
     var currentModel = getOpenModel();
     var models = el('fieldset', 'cnf-field');
-    models.appendChild(el('legend', 'cnf-field-label', 'Open-weight model'));
-    models.appendChild(el('p', 'cnf-note', 'Reads the Tavily results, and finds and checks books on the ' +
-      'Internet Archive. No key needed.'));
+    models.appendChild(el('legend', 'cnf-field-label', tr('Open-weight model')));
+    models.appendChild(el('p', 'cnf-note', tr('Reads the Tavily results, and finds and checks books on the ' +
+      'Internet Archive. No key needed.')));
     Object.keys(OPEN_MODELS).forEach(function (id) {
       var label = el('label', 'cnf-radio');
       if (id === currentModel) label.setAttribute('data-checked', '');
@@ -6686,17 +7045,23 @@
     pad.appendChild(models);
 
     var free = el('div', 'cnf-free');
-    free.appendChild(el('b', null, 'Free, no key needed'));
-    free.appendChild(el('p', 'cnf-note', 'Citations already on Wikipedia (this article and other languages), ' +
-      'and books on the Internet Archive, found and checked with the open-weight model above.'));
+    free.appendChild(el('b', null, tr('Free, no key needed')));
+    free.appendChild(el('p', 'cnf-note', tr('Citations already on Wikipedia (this article and other languages), ' +
+      'and books on the Internet Archive, found and checked with the open-weight model above.')));
     pad.appendChild(free);
 
     var done = el('div');
-    done.appendChild(button('cnf-btn cnf-btn-pri', 'Done', closeSettings));
+    done.appendChild(button('cnf-btn cnf-btn-pri', tr('Done'), closeSettings));
     pad.appendChild(done);
   }
 
   // ---- Helpers ----------------------------------------------------------
+
+  // A link to a page on this wiki, or with an interwiki prefix (en:…) elsewhere.
+  function wikiUrl(title) {
+    return (mw.util && typeof mw.util.getUrl === 'function')
+      ? mw.util.getUrl(title) : '/wiki/' + encodeURIComponent(String(title).replace(/ /g, '_')).replace(/%3A/g, ':');
+  }
 
   function truncate(s, n) {
     if (!s) return '';
@@ -6846,7 +7211,7 @@
       }
       for (var key in extra) payload[key] = extra[key];
       if (!writeStagedInsert(token, payload)) {
-        toast('Could not stage the edit (localStorage unavailable). ' + fallback);
+        toast(tr('Could not stage the edit (localStorage unavailable).') + ' ' + fallback);
         return;
       }
       // Pop-ups blocked: this tab, then.
@@ -6856,33 +7221,28 @@
 
   function insertInEditor(i, item) {
     if (!item.ref) {
-      toast('No <ref> to insert.');
+      toast(tr('No <ref> to insert.'));
       return;
     }
-    openClaimInEditor(i, isPicked(i) ? 'append' : 'insert', 'Added reference (via [[User:Alaexis/CNfirmed|CNfirmed]])',
-      refFor(item).then(function (ref) { return { ref: ref }; }), 'Use Copy <ref> instead.');
+    openClaimInEditor(i, isPicked(i) ? 'append' : 'insert', wikiContent().summaries.insert,
+      refFor(item).then(function (ref) { return { ref: ref }; }), tr('Use Copy <ref> instead.'));
   }
 
-  var MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July',
-    'August', 'September', 'October', 'November', 'December'];
-
+  // A new tag, dated, in the wiki's own template.
   function citationNeededTag() {
-    var now = new Date();
-    return '{{Citation needed|date=' + MONTHS[now.getMonth()] + ' ' + now.getFullYear() + '}}';
+    return wikiContent().tag(new Date());
   }
 
   // A picked claim nothing was found for: tag it, so other editors can look.
   function tagClaimInEditor(i) {
-    openClaimInEditor(i, 'append', 'Tagged an unsourced statement (via [[User:Alaexis/CNfirmed|CNfirmed]])',
-      { ref: citationNeededTag(), tag: true }, 'Use the section\'s [edit] link instead.');
+    openClaimInEditor(i, 'append', wikiContent().summaries.tag,
+      { ref: citationNeededTag(), tag: true }, tr('Use the section’s [edit] link instead.'));
   }
 
   // For a claim that is wrong or cannot be sourced: reword it, or take it out.
   function editClaimInEditor(i, mode) {
-    var summary = mode === 'remove'
-      ? 'Removed unsourced statement (via [[User:Alaexis/CNfirmed|CNfirmed]])'
-      : null;
-    openClaimInEditor(i, mode, summary, {}, 'Use the section\'s [edit] link instead.');
+    var summary = mode === 'remove' ? wikiContent().summaries.remove : null;
+    openClaimInEditor(i, mode, summary, {}, tr('Use the section’s [edit] link instead.'));
   }
 
   // Edit-mode: wait for the staged payload and apply it to the textarea.
@@ -6910,8 +7270,8 @@
         setTimeout(poll, EDIT_INSERT_POLL_MS);
         return;
       }
-      showEditBanner('CNfirmed: nothing arrived from the article tab. ' +
-        'Make the edit by hand, or use Copy <ref> in the panel there and paste it in place of the tag.', 'warn');
+      showEditBanner(tr('CNfirmed: nothing arrived from the article tab. ' +
+        'Make the edit by hand, or use Copy <ref> in the panel there and paste it in place of the tag.'), 'warn');
     })();
   }
 
@@ -6925,17 +7285,13 @@
     var mode = payload.mode || 'insert';
     var ta = document.getElementById('wpTextbox1');
     if (!ta || ta.readOnly) {
+      var why = ta ? tr('CNfirmed: this page cannot be edited from your account here.')
+        : tr('CNfirmed: source editor not found. Switch to the wikitext editor and try again.');
       if (mode === 'select' || mode === 'remove') {
-        showEditBanner(ta ? 'CNfirmed: this page cannot be edited from your account here.'
-          : 'CNfirmed: source editor not found. Switch to the wikitext editor and try again.', 'warn');
+        showEditBanner(why, 'warn');
         return;
       }
-      showEditBanner(
-        (ta ? 'CNfirmed: this page cannot be edited from your account here. '
-          : 'CNfirmed: source editor not found. Switch to the wikitext editor and try again. ') +
-        'Your <ref> snippet is on the clipboard if you need to paste it manually.',
-        'warn'
-      );
+      showEditBanner(why + ' ' + tr('Your <ref> snippet is on the clipboard if you need to paste it manually.'), 'warn');
       copyQuietly(payload.ref);
       return;
     }
@@ -6952,40 +7308,41 @@
     var end;
     var message;
     var kind = 'ok';
+    var tagName = wikiContent().tagName;
 
     if (mode === 'select') {
       var span = taggedSentenceSpan(text, n);
       if (!span) {
-        showEditBanner('CNfirmed: could not locate the {{citation needed}} tag in this section — ' +
-          'the page may have changed. Find the sentence and edit it by hand.', 'warn');
+        showEditBanner(tr('CNfirmed: could not locate the {tag} tag in this section — ' +
+          'the page may have changed. Find the sentence and edit it by hand.', { tag: tagName }), 'warn');
         return;
       }
       start = span.start;
       end = span.end;
-      message = 'CNfirmed: the tagged sentence is selected. Correct or reword it, then save; ' +
-        'leave the {{citation needed}} tag on it unless you add a source.';
+      message = tr('CNfirmed: the tagged sentence is selected. Correct or reword it, then save; ' +
+        'leave the {tag} tag on it unless you add a source.', { tag: tagName });
     } else if (mode === 'remove') {
       var cut = removeTaggedSentence(text, n);
       if (!cut.removed) {
-        showEditBanner('CNfirmed: could not locate the {{citation needed}} tag in this section — ' +
-          'the page may have changed. Remove the sentence by hand.', 'warn');
+        showEditBanner(tr('CNfirmed: could not locate the {tag} tag in this section — ' +
+          'the page may have changed. Remove the sentence by hand.', { tag: tagName }), 'warn');
         return;
       }
       newText = cut.text;
       start = end = cut.caret;
-      message = 'CNfirmed: the tagged sentence was taken out. Check it with "Show changes" before saving.';
+      message = tr('CNfirmed: the tagged sentence was taken out. Check it with "Show changes" before saving.');
       if (cut.namedRefs.length) {
         kind = 'warn';
-        message += ' It defined the reference named "' + cut.namedRefs.join('", "') +
-          '": if another sentence reuses it, move the definition there.';
+        message += ' ' + tr('It defined the reference named {names}: if another sentence reuses it, ' +
+          'move the definition there.', { names: '"' + cut.namedRefs.join('", "') + '"' });
       }
     } else if (mode === 'append') {
-      var what = payload.tag ? 'The tag' : 'Your <ref> snippet';
       var found = locateClaimText(text, payload.claim || '', payload.before || '');
       if (!found) {
-        showEditBanner('CNfirmed: could not find the selected text in this section, or found it twice — ' +
-          'the page may have changed, or the text comes from a template. ' + what +
-          ' has been copied to the clipboard: paste it after the text.', 'warn');
+        showEditBanner(tr('CNfirmed: could not find the selected text in this section, or found it twice — ' +
+          'the page may have changed, or the text comes from a template.') + ' ' + (payload.tag
+          ? tr('The tag has been copied to the clipboard: paste it after the text.')
+          : tr('Your <ref> snippet has been copied to the clipboard: paste it after the text.')), 'warn');
         copyQuietly(payload.ref);
         return;
       }
@@ -6993,23 +7350,20 @@
       end = start + payload.ref.length;
       newText = text.slice(0, start) + payload.ref + text.slice(start);
       message = payload.tag
-        ? 'CNfirmed: {{citation needed}} added after the selected text — review and save.'
-        : 'CNfirmed: <ref> added after the selected text — review and save.';
+        ? tr('CNfirmed: {tag} added after the selected text — review and save.', { tag: tagName })
+        : tr('CNfirmed: <ref> added after the selected text — review and save.');
     } else {
       var result = replaceNthCitationNeeded(text, n, payload.ref);
       if (!result.replaced) {
-        showEditBanner(
-          'CNfirmed: could not locate the {{citation needed}} tag in this section — '
-          + 'the page may have changed. Your <ref> snippet has been copied to the clipboard.',
-          'warn'
-        );
+        showEditBanner(tr('CNfirmed: could not locate the {tag} tag in this section — ' +
+          'the page may have changed. Your <ref> snippet has been copied to the clipboard.', { tag: tagName }), 'warn');
         copyQuietly(payload.ref);
         return;
       }
       newText = result.text;
       start = result.replacementStart;
       end = start + payload.ref.length;
-      message = 'CNfirmed: <ref> inserted in place of the {{citation needed}} tag — review and save.';
+      message = tr('CNfirmed: <ref> inserted in place of the {tag} tag — review and save.', { tag: tagName });
     }
 
     if (api) {
@@ -7100,6 +7454,10 @@
     'citation needed inline': true
   };
 
+  // This wiki's tag templates (see WIKI_CONTENT), else en.wikipedia's.
+  function cnAliases() { return wikiContent().cnAliases || CN_ALIASES; }
+  function cnSpanAliases() { return wikiContent().cnSpanAliases || CN_SPAN_ALIASES; }
+
   // The text a {{Citation needed span}} wraps: |text=, |1= or the first
   // unnamed argument.
   function spannedText(inner) {
@@ -7134,10 +7492,10 @@
           var inner = text.slice(i + 2, end - 2);
           var pipe = inner.indexOf('|');
           var name = normaliseTemplateName(pipe >= 0 ? inner.slice(0, pipe) : inner);
-          if (Object.prototype.hasOwnProperty.call(CN_ALIASES, name)) {
+          if (Object.prototype.hasOwnProperty.call(cnAliases(), name)) {
             if (count === n) {
               // {{Citation needed span}} wraps the claim itself: keep it.
-              var kept = CN_SPAN_ALIASES[name] ? spannedText(inner) : '';
+              var kept = cnSpanAliases()[name] ? spannedText(inner) : '';
               return {
                 replaced: true,
                 text: text.slice(0, i) + kept + replacement + text.slice(end),
@@ -7280,4 +7638,374 @@
       setTimeout(function () { if (t.parentNode) t.parentNode.removeChild(t); }, 300);
     }, 2600);
   }
+
+  // ---- Polish ----------------------------------------------------------
+  // A first draft, not yet reviewed by a native speaker: corrections welcome.
+  // Words as Polish Wikipedia uses them: przypis (citation), szablon (the
+  // tag), stwierdzenie (claim), trop (lead). `npm run messages -- pl` lists
+  // any string added since.
+
+  function messagesPl() {
+    return {
+      ', ': ', ',
+      'Tavily + open-weight model': 'Tavily + model o otwartych wagach',
+      'Tavily API key': 'klucz API Tavily',
+      'GPT-OSS reads web results, GLM-5.2 finds and checks books. Paid for by the CNfirmed Worker while its credits last.':
+        'GPT-OSS czyta wyniki z internetu, GLM-5.2 znajduje i sprawdza książki. Opłacane przez Worker CNfirmed, dopóki starczy mu środków.',
+      'Qwen 3.8 on Lift Wing': 'Qwen 3.8 w Lift Wing',
+      'Wikimedia’s own model hosting, through the llm-router tool on Toolforge. Free.':
+        'Hosting modeli prowadzony przez Wikimedia, przez narzędzie llm-router w Toolforge. Bezpłatny.',
+      '{name} API key': 'klucz API {name}',
+      'No free web searches left. Add your own Tavily key to keep searching the web, or switch to Claude, Gemini or OpenAI, which search the web themselves (with your key).':
+        'Skończyły się bezpłatne wyszukiwania w internecie. Dodaj własny klucz Tavily, aby dalej szukać, albo przełącz się na Claude, Gemini lub OpenAI, które same przeszukują internet (z Twoim kluczem).',
+      'Find sources for a claim': 'Znajdź źródła dla stwierdzenia',
+      'Select text in the article and find sources for it (CNfirmed)': 'Zaznacz tekst w artykule i znajdź dla niego źródła (CNfirmed)',
+      'Find sources for this claim (CNfirmed)': 'Znajdź źródła dla tego stwierdzenia (CNfirmed)',
+      'Find sources with CNfirmed': 'Znajdź źródła za pomocą CNfirmed',
+      'Find sources for the {n} {tag} tag on this page': {
+        one: 'Znajdź źródła dla {n} stwierdzenia oznaczonego szablonem {tag} na tej stronie',
+        few: 'Znajdź źródła dla {n} stwierdzeń oznaczonych szablonem {tag} na tej stronie',
+        many: 'Znajdź źródła dla {n} stwierdzeń oznaczonych szablonem {tag} na tej stronie',
+        other: 'Znajdź źródła dla {n} stwierdzenia oznaczonego szablonem {tag} na tej stronie'
+      },
+      'No {tag} tags here: select text in the article and find sources for it':
+        'Brak szablonów {tag}: zaznacz tekst w artykule i znajdź dla niego źródła',
+      'Select text in the article’s paragraphs or lists.': 'Zaznacz tekst w akapitach lub listach artykułu.',
+      'Select text within one paragraph.': 'Zaznacz tekst w obrębie jednego akapitu.',
+      'Select at least three words.': 'Zaznacz co najmniej trzy słowa.',
+      'Add your {key} first': 'Najpierw dodaj {key}',
+      'Could not extract a claim from the surrounding text.': 'Nie udało się wyodrębnić stwierdzenia z otaczającego tekstu.',
+      'CNfirmed: free search finished': 'CNfirmed: bezpłatne wyszukiwanie zakończone',
+      'CNfirmed: web search finished': 'CNfirmed: wyszukiwanie w internecie zakończone',
+      'Supports the claim': 'Potwierdza stwierdzenie',
+      'Supports part of the claim': 'Potwierdza część stwierdzenia',
+      'Could not be read': 'Nie udało się odczytać',
+      'Probably copied from Wikipedia': 'Prawdopodobnie skopiowane z Wikipedii',
+      'The page repeats the article’s sentence word for word, so it is probably copied from Wikipedia (WP:CIRCULAR). Look for the source it came from.':
+        'Strona powtarza zdanie z artykułu słowo w słowo, więc prawdopodobnie jest kopią Wikipedii (WP:CIRCULAR). Poszukaj źródła, z którego pochodzi.',
+      '{host} hosts documents anyone can upload. Cite the original publication instead.':
+        '{host} udostępnia dokumenty, które może przesłać każdy. Zacytuj zamiast tego oryginalną publikację.',
+      'Reliability for this claim: low.': 'Wiarygodność dla tego stwierdzenia: niska.',
+      'web search': 'wyszukiwanie w internecie',
+      'From the page:': 'Ze strony:',
+      'Reliability for this claim: medium.': 'Wiarygodność dla tego stwierdzenia: średnia.',
+      'Lead, the check gave no verdict': 'Trop, sprawdzenie bez rozstrzygnięcia',
+      'Lead, not checked': 'Trop, niesprawdzony',
+      'This is one of {books} books uploaded together as “{title}”. Check the book’s title, author and publisher before citing it.':
+        'To jedna z {books} książek przesłanych razem jako „{title}”. Przed zacytowaniem sprawdź tytuł, autora i wydawcę książki.',
+      'Find the page in the book and add |page= to the citation.': 'Znajdź stronę w książce i dodaj jej numer do przypisu.',
+      'Old sources can be outdated (WP:AGEMATTERS).': 'Stare źródła mogą być nieaktualne (WP:AGEMATTERS).',
+      'borrow with a free account': 'do wypożyczenia z bezpłatnym kontem',
+      'free to read': 'dostępna bezpłatnie',
+      'The words that state it:': 'Słowa, które to stwierdzają:',
+      'Passage:': 'Fragment:',
+      'already cited in this article': 'już cytowane w tym artykule',
+      'cited on {wiki}': 'cytowane w {wiki}',
+      'Cited for this fact on {wiki}, source not checked': 'Cytowane dla tego faktu w {wiki}, źródło niesprawdzone',
+      'Cited for part of this fact on {wiki}, source not checked': 'Cytowane dla części tego faktu w {wiki}, źródło niesprawdzone',
+      'The source repeats the article’s sentence word for word, so it is probably copied from Wikipedia (WP:CIRCULAR). Look for the source it came from.':
+        'Źródło powtarza zdanie z artykułu słowo w słowo, więc prawdopodobnie jest kopią Wikipedii (WP:CIRCULAR). Poszukaj źródła, z którego pochodzi.',
+      'Checked on the passage the citation quotes; the page could not be read.':
+        'Sprawdzono na podstawie fragmentu cytowanego w przypisie; nie udało się odczytać strony.',
+      'Could not read the source: {why}.': 'Nie udało się odczytać źródła: {why}.',
+      'The part of the source that could be read does not state it.': 'Część źródła, którą udało się odczytać, tego nie stwierdza.',
+      'The check gave no verdict on the source.': 'Sprawdzenie źródła nie dało rozstrzygnięcia.',
+      'Insert re-uses the citation already in the article.': 'Wstawienie użyje ponownie przypisu, który już jest w artykule.',
+      'From the quoted passage:': 'Z cytowanego fragmentu:',
+      'From the source:': 'Ze źródła:',
+      'Cited in this article for:': 'Cytowane w tym artykule dla:',
+      'Cited on {wiki} for:': 'Cytowane w {wiki} dla:',
+      'Supported: {title}': 'Potwierdzone: {title}',
+      'Searching… {n} lead so far': {
+        one: 'Wyszukiwanie… na razie {n} trop',
+        few: 'Wyszukiwanie… na razie {n} tropy',
+        many: 'Wyszukiwanie… na razie {n} tropów',
+        other: 'Wyszukiwanie… na razie {n} tropu'
+      },
+      'Searching…': 'Wyszukiwanie…',
+      'Supported in part: {title}': 'Częściowo potwierdzone: {title}',
+      '{n} lead to check': {
+        one: '{n} trop do sprawdzenia',
+        few: '{n} tropy do sprawdzenia',
+        many: '{n} tropów do sprawdzenia',
+        other: '{n} tropu do sprawdzenia'
+      },
+      'A search failed': 'Wyszukiwanie nie powiodło się',
+      'Nothing found': 'Nic nie znaleziono',
+      'Nothing on Wikipedia or in books': 'Nic w Wikipedii ani w książkach',
+      'Not searched yet': 'Jeszcze nie przeszukano',
+      'Drag to resize': 'Przeciągnij, aby zmienić rozmiar',
+      'About CNfirmed': 'O CNfirmed',
+      'Previous claim': 'Poprzednie stwierdzenie',
+      '{i} of {total}': '{i} z {total}',
+      'All claims on this page': 'Wszystkie stwierdzenia na tej stronie',
+      'Claim {i} of {total}. Show all claims': 'Stwierdzenie {i} z {total}. Pokaż wszystkie stwierdzenia',
+      'Next claim': 'Następne stwierdzenie',
+      'Settings': 'Ustawienia',
+      'All claims': 'Wszystkie stwierdzenia',
+      'Close': 'Zamknij',
+      'Back to the list of all claims on this page': 'Wróć do listy wszystkich stwierdzeń na tej stronie',
+      'No tag · picked by you': 'Bez szablonu · wybrane przez Ciebie',
+      '(no claim text found)': '(nie znaleziono tekstu stwierdzenia)',
+      'Already cites {refs}. That source is left out of the leads; a new <ref> goes after it.':
+        'Już ma przypis {refs}. To źródło pominięto wśród tropów; nowy <ref> trafi za nim.',
+      'Show in article': 'Pokaż w artykule',
+      'Add {tag}': 'Dodaj {tag}',
+      'Open the section editor in a new tab with {tag} after this text, for you to review and save':
+        'Otwórz edytor sekcji w nowej karcie z {tag} za tym tekstem, do przejrzenia i zapisania',
+      'Edit sentence': 'Edytuj zdanie',
+      'Open the section editor in a new tab with this sentence selected, to reword or correct it':
+        'Otwórz edytor sekcji w nowej karcie z zaznaczonym tym zdaniem, aby je przeredagować lub poprawić',
+      'Remove sentence': 'Usuń zdanie',
+      'Open the section editor in a new tab with this sentence already taken out, for you to review and save':
+        'Otwórz edytor sekcji w nowej karcie z już usuniętym tym zdaniem, do przejrzenia i zapisania',
+      'Still searching. {n} lead so far.': {
+        one: 'Wyszukiwanie trwa. Na razie {n} trop.',
+        few: 'Wyszukiwanie trwa. Na razie {n} tropy.',
+        many: 'Wyszukiwanie trwa. Na razie {n} tropów.',
+        other: 'Wyszukiwanie trwa. Na razie {n} tropu.'
+      },
+      'Nothing supports the whole claim yet.': 'Na razie nic nie potwierdza całego stwierdzenia.',
+      'No confirmed source yet. {n} lead to check.': {
+        one: 'Brak potwierdzonego źródła. {n} trop do sprawdzenia.',
+        few: 'Brak potwierdzonego źródła. {n} tropy do sprawdzenia.',
+        many: 'Brak potwierdzonego źródła. {n} tropów do sprawdzenia.',
+        other: 'Brak potwierdzonego źródła. {n} tropu do sprawdzenia.'
+      },
+      'Nothing found for this claim.': 'Nie znaleziono niczego dla tego stwierdzenia.',
+      'Nothing on Wikipedia or in books.': 'Nic w Wikipedii ani w książkach.',
+      'Tag it so others can look': 'Oznacz je, aby inni mogli poszukać',
+      'Adds {tag} after this text, in the section editor, for you to review and save.':
+        'Dodaje {tag} za tym tekstem w edytorze sekcji, do przejrzenia i zapisania.',
+      'Sources found': 'Znalezione źródła',
+      'Found · {n}': 'Znaleziono · {n}',
+      'Show {n} more': 'Pokaż jeszcze {n}',
+      'Insert in editor': 'Wstaw w edytorze',
+      'Open the section editor in a new tab with this <ref> after the selected text':
+        'Otwórz edytor sekcji w nowej karcie z tym <ref> za zaznaczonym tekstem',
+      'Open the section editor in a new tab with this <ref> in place of the {tag} tag':
+        'Otwórz edytor sekcji w nowej karcie z tym <ref> w miejscu szablonu {tag}',
+      'Copy <ref>': 'Kopiuj <ref>',
+      'Open source': 'Otwórz źródło',
+      'Copied <ref> to clipboard': 'Skopiowano <ref> do schowka',
+      'Copy failed': 'Nie udało się skopiować',
+      'One free search': 'Jedno bezpłatne wyszukiwanie',
+      'One search, billed to your Tavily key': 'Jedno wyszukiwanie, na koszt Twojego klucza Tavily',
+      'One API call, billed to your key': 'Jedno wywołanie API, na koszt Twojego klucza',
+      '{total}: {details}': '{total}: {details}',
+      'Where CNfirmed looked': 'Gdzie szukał CNfirmed',
+      'Searched': 'Przeszukano',
+      'Wikipedia': 'Wikipedia',
+      'Books': 'Książki',
+      'Web': 'Internet',
+      'Retry': 'Ponów',
+      'this article and other languages': 'ten artykuł i inne wersje językowe',
+      'Found {n} lead, but the check of the other-language ones failed: {error}': {
+        one: 'Znaleziono {n} trop, ale sprawdzenie tropów z innych wersji językowych nie powiodło się: {error}',
+        few: 'Znaleziono {n} tropy, ale sprawdzenie tropów z innych wersji językowych nie powiodło się: {error}',
+        many: 'Znaleziono {n} tropów, ale sprawdzenie tropów z innych wersji językowych nie powiodło się: {error}',
+        other: 'Znaleziono {n} tropu, ale sprawdzenie tropów z innych wersji językowych nie powiodło się: {error}'
+      },
+      '{n} in this article': '{n} w tym artykule',
+      '{n} supports it': {
+        one: '{n} je potwierdza',
+        few: '{n} je potwierdzają',
+        many: '{n} je potwierdza',
+        other: '{n} je potwierdza'
+      },
+      '{n} in part': '{n} częściowo',
+      '{n} cited for this fact elsewhere, source not checked': '{n} cytowane dla tego faktu gdzie indziej, źródło niesprawdzone',
+      '{n} doesn’t state it': {
+        one: '{n} tego nie stwierdza',
+        few: '{n} tego nie stwierdzają',
+        many: '{n} tego nie stwierdza',
+        other: '{n} tego nie stwierdza'
+      },
+      '{n} cited for another fact': '{n} cytowane dla innego faktu',
+      '{n} not checked': '{n} niesprawdzone',
+      '{n} lead': {
+        one: '{n} trop',
+        few: '{n} tropy',
+        many: '{n} tropów',
+        other: '{n} tropu'
+      },
+      'Nothing in this article or other languages': 'Nic w tym artykule ani w innych wersjach językowych',
+      'Checking {n} other-language lead and reading its source…': {
+        one: 'Sprawdzanie {n} tropu z innej wersji językowej i odczytywanie jego źródła…',
+        few: 'Sprawdzanie {n} tropów z innych wersji językowych i odczytywanie ich źródeł…',
+        many: 'Sprawdzanie {n} tropów z innych wersji językowych i odczytywanie ich źródeł…',
+        other: 'Sprawdzanie {n} tropu z innych wersji językowych i odczytywanie ich źródeł…'
+      },
+      'Failed: {error}': 'Błąd: {error}',
+      'Looking for citations…': 'Szukanie przypisów…',
+      'Nothing in the claim to search for: no number, name or key phrase':
+        'W stwierdzeniu nie ma czego szukać: brak liczby, nazwy ani kluczowego wyrażenia',
+      'Checking {n} book against the claim…': {
+        one: 'Sprawdzanie {n} książki pod kątem stwierdzenia…',
+        few: 'Sprawdzanie {n} książek pod kątem stwierdzenia…',
+        many: 'Sprawdzanie {n} książek pod kątem stwierdzenia…',
+        other: 'Sprawdzanie {n} książki pod kątem stwierdzenia…'
+      },
+      'Searching digitised books…': 'Przeszukiwanie zdigitalizowanych książek…',
+      'Found {n} book, but the check failed: {error}': {
+        one: 'Znaleziono {n} książkę, ale sprawdzenie nie powiodło się: {error}',
+        few: 'Znaleziono {n} książki, ale sprawdzenie nie powiodło się: {error}',
+        many: 'Znaleziono {n} książek, ale sprawdzenie nie powiodło się: {error}',
+        other: 'Znaleziono {n} książki, ale sprawdzenie nie powiodło się: {error}'
+      },
+      '{n} unclear': '{n} niejasne',
+      '{n} book': {
+        one: '{n} książka',
+        few: '{n} książki',
+        many: '{n} książek',
+        other: '{n} książki'
+      },
+      'No book matches the claim': 'Żadna książka nie pasuje do stwierdzenia',
+      'Search': 'Szukaj',
+      'Searching the web…': 'Przeszukiwanie internetu…',
+      '{n} probably copied from Wikipedia': '{n} prawdopodobnie skopiowane z Wikipedii',
+      '{n} doesn’t support it': {
+        one: '{n} go nie potwierdza',
+        few: '{n} go nie potwierdzają',
+        many: '{n} go nie potwierdza',
+        other: '{n} go nie potwierdza'
+      },
+      '{n} result': {
+        one: '{n} wynik',
+        few: '{n} wyniki',
+        many: '{n} wyników',
+        other: '{n} wyniku'
+      },
+      'No usable source found': 'Nie znaleziono przydatnego źródła',
+      'Add key': 'Dodaj klucz',
+      'Needs a {key}': 'Potrzebny {key}',
+      '{n} supported': '{n} potwierdzone',
+      '{n} supported in part': '{n} częściowo potwierdzone',
+      '{n} with leads': '{n} z tropami',
+      '{n} with nothing found': '{n} bez wyników',
+      '{n} searching': '{n} w trakcie wyszukiwania',
+      '{n} failed': '{n} z błędem',
+      '{n} not searched yet': '{n} jeszcze nieprzeszukane',
+      '{n} claim needs a citation: {details}.': {
+        one: '{n} stwierdzenie wymaga przypisu: {details}.',
+        few: '{n} stwierdzenia wymagają przypisu: {details}.',
+        many: '{n} stwierdzeń wymaga przypisu: {details}.',
+        other: '{n} stwierdzenia wymaga przypisu: {details}.'
+      },
+      '{n} claim needs a citation.': {
+        one: '{n} stwierdzenie wymaga przypisu.',
+        few: '{n} stwierdzenia wymagają przypisu.',
+        many: '{n} stwierdzeń wymaga przypisu.',
+        other: '{n} stwierdzenia wymaga przypisu.'
+      },
+      'No {tag} tags on this page.': 'Na tej stronie nie ma szablonów {tag}.',
+      'You picked {n} more.': 'Wybrano jeszcze: {n}.',
+      'You picked {n}.': 'Wybrano: {n}.',
+      'Searching… {done} of {total}': 'Wyszukiwanie… {done} z {total}',
+      'Find sources for all (free)': 'Znajdź źródła dla wszystkich (bezpłatnie)',
+      'Wikipedia and Internet Archive books. No key needed.': 'Wikipedia i książki z Internet Archive. Klucz nie jest potrzebny.',
+      'Tagged · {n}': 'Oznaczone · {n}',
+      'Picked by you · {n}': 'Wybrane przez Ciebie · {n}',
+      'Search the web for the {n} claim with nothing': {
+        one: 'Przeszukaj internet dla {n} stwierdzenia bez wyników',
+        few: 'Przeszukaj internet dla {n} stwierdzeń bez wyników',
+        many: 'Przeszukaj internet dla {n} stwierdzeń bez wyników',
+        other: 'Przeszukaj internet dla {n} stwierdzenia bez wyników'
+      },
+      'Needs a {key}.': 'Potrzebny {key}.',
+      '{n} search with {provider}, free while CNfirmed’s shared searches last.': {
+        one: '{n} wyszukiwanie przez {provider}, bezpłatnie, dopóki starczy wspólnej puli wyszukiwań CNfirmed.',
+        few: '{n} wyszukiwania przez {provider}, bezpłatnie, dopóki starczy wspólnej puli wyszukiwań CNfirmed.',
+        many: '{n} wyszukiwań przez {provider}, bezpłatnie, dopóki starczy wspólnej puli wyszukiwań CNfirmed.',
+        other: '{n} wyszukiwania przez {provider}, bezpłatnie, dopóki starczy wspólnej puli wyszukiwań CNfirmed.'
+      },
+      '{n} search with {provider}, billed to your Tavily key.': {
+        one: '{n} wyszukiwanie przez {provider}, na koszt Twojego klucza Tavily.',
+        few: '{n} wyszukiwania przez {provider}, na koszt Twojego klucza Tavily.',
+        many: '{n} wyszukiwań przez {provider}, na koszt Twojego klucza Tavily.',
+        other: '{n} wyszukiwania przez {provider}, na koszt Twojego klucza Tavily.'
+      },
+      '{n} search with {provider}, billed to your API key.': {
+        one: '{n} wyszukiwanie przez {provider}, na koszt Twojego klucza API.',
+        few: '{n} wyszukiwania przez {provider}, na koszt Twojego klucza API.',
+        many: '{n} wyszukiwań przez {provider}, na koszt Twojego klucza API.',
+        other: '{n} wyszukiwania przez {provider}, na koszt Twojego klucza API.'
+      },
+      'Search the web ({n})': 'Przeszukaj internet ({n})',
+      'Find sources for a claim with no tag': 'Znajdź źródła dla stwierdzenia bez szablonu',
+      'Select text in the article and find sources for it': 'Zaznacz tekst w artykule i znajdź dla niego źródła',
+      'Select the text you want a source for': 'Zaznacz tekst, dla którego szukasz źródła',
+      'Select it in the article, then click Find sources. A whole sentence works best; a fact within one works too.':
+        'Zaznacz go w artykule, a potem kliknij „Znajdź źródła”. Najlepiej całe zdanie, ale może to być też pojedynczy fakt w zdaniu.',
+      'Already tagged:': 'Już oznaczone:',
+      'Selected:': 'Zaznaczono:',
+      'Open the tagged claim': 'Otwórz oznaczone stwierdzenie',
+      'Find sources': 'Znajdź źródła',
+      'Cancel': 'Anuluj',
+      'Looking for tagged claims instead? {category} lists every article that has one.':
+        'Szukasz raczej oznaczonych stwierdzeń? {category} obejmuje wszystkie artykuły, które je zawierają.',
+      'Anthropic. Uses your API key.': 'Anthropic. Używa Twojego klucza API.',
+      'Google. Uses your API key.': 'Google. Używa Twojego klucza API.',
+      'Uses your API key.': 'Używa Twojego klucza API.',
+      'Tavily searches, the open-weight model below reads the results. Free while CNfirmed’s shared searches last; then uses your Tavily key.':
+        'Tavily wyszukuje, a model o otwartych wagach wybrany poniżej czyta wyniki. Bezpłatnie, dopóki starczy wspólnej puli wyszukiwań CNfirmed; potem używa Twojego klucza Tavily.',
+      'Web search': 'Wyszukiwanie w internecie',
+      '{key} (optional)': '{key} (opcjonalnie)',
+      'Saved. Paste a new key to replace it': 'Zapisano. Wklej nowy klucz, aby go zastąpić',
+      'Paste your key': 'Wklej swój klucz',
+      'Save': 'Zapisz',
+      'Paste a key first': 'Najpierw wklej klucz',
+      '{key} saved': 'Zapisano {key}',
+      'Not needed while CNfirmed’s free searches last. Add one to search on your own Tavily credits.':
+        'Niepotrzebny, dopóki starczy bezpłatnych wyszukiwań CNfirmed. Dodaj go, aby wyszukiwać na własnych kredytach Tavily.',
+      'Kept in this browser’s localStorage. Sent only to {service}, through the CNfirmed proxy.':
+        'Przechowywany w localStorage tej przeglądarki. Wysyłany tylko do {service}, przez serwer pośredniczący CNfirmed.',
+      'Kept in this browser’s localStorage. Sent only to {service}.':
+        'Przechowywany w localStorage tej przeglądarki. Wysyłany tylko do {service}.',
+      'Remove key': 'Usuń klucz',
+      '{key} removed': 'Usunięto {key}',
+      'Open-weight model': 'Model o otwartych wagach',
+      'Reads the Tavily results, and finds and checks books on the Internet Archive. No key needed.':
+        'Czyta wyniki Tavily oraz znajduje i sprawdza książki w Internet Archive. Klucz nie jest potrzebny.',
+      'Free, no key needed': 'Bezpłatnie, bez klucza',
+      'Citations already on Wikipedia (this article and other languages), and books on the Internet Archive, found and checked with the open-weight model above.':
+        'Przypisy już obecne w Wikipedii (w tym artykule i w innych wersjach językowych) oraz książki w Internet Archive, znalezione i sprawdzone modelem o otwartych wagach wybranym powyżej.',
+      'Done': 'Gotowe',
+      'Could not stage the edit (localStorage unavailable).': 'Nie udało się przygotować edycji (localStorage niedostępny).',
+      'No <ref> to insert.': 'Brak <ref> do wstawienia.',
+      'Use Copy <ref> instead.': 'Użyj zamiast tego „Kopiuj <ref>”.',
+      'Use the section’s [edit] link instead.': 'Użyj zamiast tego linku [edytuj] przy sekcji.',
+      'CNfirmed: nothing arrived from the article tab. Make the edit by hand, or use Copy <ref> in the panel there and paste it in place of the tag.':
+        'CNfirmed: z karty artykułu nic nie dotarło. Wprowadź zmianę ręcznie albo użyj tam w panelu „Kopiuj <ref>” i wklej przypis w miejsce szablonu.',
+      'CNfirmed: this page cannot be edited from your account here.': 'CNfirmed: z Twojego konta nie można tutaj edytować tej strony.',
+      'CNfirmed: source editor not found. Switch to the wikitext editor and try again.':
+        'CNfirmed: nie znaleziono edytora kodu źródłowego. Przełącz się na edytor wikikodu i spróbuj ponownie.',
+      'Your <ref> snippet is on the clipboard if you need to paste it manually.':
+        'Twój <ref> jest w schowku, jeśli trzeba go wkleić ręcznie.',
+      'CNfirmed: could not locate the {tag} tag in this section — the page may have changed. Find the sentence and edit it by hand.':
+        'CNfirmed: nie znaleziono szablonu {tag} w tej sekcji — strona mogła się zmienić. Znajdź zdanie i zmień je ręcznie.',
+      'CNfirmed: the tagged sentence is selected. Correct or reword it, then save; leave the {tag} tag on it unless you add a source.':
+        'CNfirmed: oznaczone zdanie jest zaznaczone. Popraw je lub przeredaguj, a potem zapisz; zostaw szablon {tag}, chyba że dodajesz źródło.',
+      'CNfirmed: could not locate the {tag} tag in this section — the page may have changed. Remove the sentence by hand.':
+        'CNfirmed: nie znaleziono szablonu {tag} w tej sekcji — strona mogła się zmienić. Usuń zdanie ręcznie.',
+      'CNfirmed: the tagged sentence was taken out. Check it with "Show changes" before saving.':
+        'CNfirmed: oznaczone zdanie zostało usunięte. Przed zapisaniem sprawdź to przyciskiem „Podgląd zmian”.',
+      'It defined the reference named {names}: if another sentence reuses it, move the definition there.':
+        'Zdanie definiowało przypis o nazwie {names}: jeśli inne zdanie go używa, przenieś tam definicję.',
+      'CNfirmed: could not find the selected text in this section, or found it twice — the page may have changed, or the text comes from a template.':
+        'CNfirmed: nie znaleziono zaznaczonego tekstu w tej sekcji albo znaleziono go dwukrotnie — strona mogła się zmienić lub tekst pochodzi z szablonu.',
+      'The tag has been copied to the clipboard: paste it after the text.': 'Szablon skopiowano do schowka: wklej go za tekstem.',
+      'Your <ref> snippet has been copied to the clipboard: paste it after the text.':
+        'Twój <ref> skopiowano do schowka: wklej go za tekstem.',
+      'CNfirmed: {tag} added after the selected text — review and save.':
+        'CNfirmed: dodano {tag} za zaznaczonym tekstem — przejrzyj i zapisz.',
+      'CNfirmed: <ref> added after the selected text — review and save.':
+        'CNfirmed: dodano <ref> za zaznaczonym tekstem — przejrzyj i zapisz.',
+      'CNfirmed: could not locate the {tag} tag in this section — the page may have changed. Your <ref> snippet has been copied to the clipboard.':
+        'CNfirmed: nie znaleziono szablonu {tag} w tej sekcji — strona mogła się zmienić. Twój <ref> skopiowano do schowka.',
+      'CNfirmed: <ref> inserted in place of the {tag} tag — review and save.':
+        'CNfirmed: wstawiono <ref> w miejsce szablonu {tag} — przejrzyj i zapisz.'
+    };
+  }
+
 })();

@@ -110,6 +110,17 @@ const EXPOSED = [
   "wikiParseSource",
   "checkSisterSource",
   "checkSisterSources",
+  "tr",
+  "trn",
+  "trList",
+  "wikiContent",
+  "citationNeededTag",
+  "lastSentenceOf",
+  "splitSentences",
+  "localRef",
+  "refFor",
+  "formatCitation",
+  "formatArchiveCitation",
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -125,6 +136,10 @@ export type UserScriptModule = Record<string, (...args: any[]) => any> & {
   setCnSups(value: unknown[]): void;
   getClaimContexts(): { claim: string; context: string; section: string | null; links: string[] }[];
   storage: { getItem(k: string): string | null; setItem(k: string, v: string): void; length: number; key(n: number): string | null };
+  /** The built-in message tables, by language. */
+  messages: Record<string, Record<string, string | Record<string, string>>>;
+  /** The panel's language, as the script chose it. */
+  uiLang: string;
 };
 
 /**
@@ -158,7 +173,9 @@ export function loadUserScript(
       setClaimContexts: function (v) { claimContexts = v; },
       setCnSups: function (v) { cnSups = v; },
       getClaimContexts: function () { return claimContexts; },
-      storage: localStorage
+      storage: localStorage,
+      messages: MESSAGES,
+      uiLang: UI_LANG
     };`;
 
   const config: Record<string, unknown> = {

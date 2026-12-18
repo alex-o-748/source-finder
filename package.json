@@ -20,6 +20,7 @@
     "start": "node dist/cli/index.js",
     "test": "node --test --import tsx test/**/*.test.ts",
     "typecheck": "tsc --noEmit",
+    "messages": "tsx scripts/messages.ts",
     "eval": "tsx eval/run.ts && tsx eval/score.ts",
     "eval:run": "tsx eval/run.ts",
     "eval:score": "tsx eval/score.ts",
