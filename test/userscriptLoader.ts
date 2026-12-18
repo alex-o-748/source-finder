@@ -117,6 +117,10 @@ const EXPOSED = [
   "citationNeededTag",
   "lastSentenceOf",
   "splitSentences",
+  "localRef",
+  "refFor",
+  "formatCitation",
+  "formatArchiveCitation",
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any

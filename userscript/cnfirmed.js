@@ -162,6 +162,9 @@
   //                 normalised name, so the Nth tag in the wikitext is the Nth
   //                 on the page; cnSpanAliases, those that wrap the claim.
   //                 Unset: en.wikipedia's (CN_ALIASES, CN_SPAN_ALIASES).
+  //   citation(parsed)  for a wiki without en.wikipedia's {{cite …}}
+  //                 templates: one of them (parseTemplateBody's result)
+  //                 rewritten in the wiki's own (see localRef).
   var EN_MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July',
     'August', 'September', 'October', 'November', 'December'];
 
@@ -206,7 +209,9 @@
       // <sup class="Template-Fact">. Any of them can wrap the claim
       // ({{Fakt|text}}), which then stays when the tag is replaced.
       cnAliases: plFaktAliases(),
-      cnSpanAliases: plFaktAliases()
+      cnSpanAliases: plFaktAliases(),
+      // No {{cite web}} there: every citation goes out as {{Cytuj}}.
+      citation: toCytuj
     }
   };
 
@@ -5668,6 +5673,9 @@
   // The wiki's own REST and action APIs, as ProveIt calls them.
   var citoidTypeMapPromise = null;
   function citoidTypeMap() {
+    // A wiki that rewrites citations into its own template (localRef) is
+    // given en.wikipedia's, which that rewriting reads.
+    if (wikiContent().citation) return Promise.resolve(CITOID_TYPE_MAP);
     if (!citoidTypeMapPromise) {
       citoidTypeMapPromise = mwApiGet(WIKI_CODE, {
         action: 'query', prop: 'revisions', rvprop: 'content', rvslots: 'main',
@@ -5686,6 +5694,7 @@
   var citoidTemplateMaps = Object.create(null);
   function templateCitoidMap(template) {
     var key = template.toLowerCase();
+    if (wikiContent().citation) return Promise.resolve(BUILTIN_CITOID_MAPS[key] || null);
     if (!citoidTemplateMaps[key]) {
       var builtin = BUILTIN_CITOID_MAPS[key] || null;
       citoidTemplateMaps[key] = mwApiGet(WIKI_CODE, {
@@ -5764,6 +5773,126 @@
       }
       return citation;
     });
+  }
+
+  // ---- A citation in the wiki's own template ------------------------------
+  // Citations are made in en.wikipedia's templates ({{cite web}} and the
+  // rest), which Citoid completion, the cache and withRefUrl all work on. A
+  // wiki without those templates gets them rewritten when the <ref> leaves
+  // the panel (refFor): its WIKI_CONTENT entry's `citation` turns one
+  // {{cite …}} into its own template. Other templates in the <ref> (a
+  // citation another wiki used, a <ref name> re-use) are left as they are.
+
+  function localRef(ref) {
+    var convert = wikiContent().citation;
+    if (!ref || !convert) return ref;
+    var out = '';
+    var i = 0;
+    while (i < ref.length) {
+      if (ref.charAt(i) === '{' && ref.charAt(i + 1) === '{') {
+        var end = findTemplateEnd(ref, i);
+        if (end > 0) {
+          var body = ref.slice(i + 2, end - 2);
+          var parsed = parseTemplateBody(body);
+          out += isCiteTemplate(parsed.name) ? convert(parsed) : ref.slice(i, end);
+          i = end;
+          continue;
+        }
+      }
+      out += ref.charAt(i);
+      i++;
+    }
+    return out;
+  }
+
+  // pl.wikipedia's {{Cytuj}}, for every kind of source. Its parameters
+  // (Szablon:Cytuj/opis): authors in one |autor=, "Imię Nazwisko", split by
+  // ";"; a journal's or newspaper's name in |czasopismo=, a website's in
+  // |opublikowany=, an encyclopedia's in |praca=; |dostęp=r for a source that
+  // needs a free account; |język= takes language codes only. Nothing takes
+  // |via=, so it goes.
+  var CYTUJ_PARAMS = {
+    title: 'tytuł', chapter: 'rozdział', contribution: 'rozdział',
+    journal: 'czasopismo', newspaper: 'czasopismo', magazine: 'czasopismo', periodical: 'czasopismo',
+    website: 'opublikowany', work: 'opublikowany', encyclopedia: 'praca', encyclopaedia: 'praca',
+    publisher: 'wydawca', location: 'miejsce', place: 'miejsce', 'publication-place': 'miejsce',
+    date: 'data', year: 'data', 'access-date': 'data dostępu', accessdate: 'data dostępu',
+    volume: 'wolumin', issue: 'numer', number: 'numer', edition: 'wydanie',
+    pages: 's', page: 's', p: 's', pp: 's', series: 'seria', others: 'inni', quote: 'cytat',
+    isbn: 'isbn', issn: 'issn', oclc: 'oclc', doi: 'doi', pmid: 'pmid', pmc: 'pmc', jstor: 'jstor',
+    arxiv: 'arxiv', bibcode: 'bibcode', lccn: 'lccn', ol: 'ol', id: 'id', url: 'url',
+    'archive-url': 'archiwum', archiveurl: 'archiwum', 'archive-date': 'zarchiwizowano', archivedate: 'zarchiwizowano'
+  };
+  var CYTUJ_ACCESS = { registration: 'r', subscription: 'z', limited: 'c' };
+  // Szablon:Cytuj's paramOrder.
+  var CYTUJ_ORDER = ['autor', 'redaktor', 'rozdział', 'tytuł', 'czasopismo', 'data', 'data dostępu', 'isbn',
+    'issn', 'wydanie', 'wolumin', 'numer', 'inni', 'miejsce', 'wydawca', 's', 'praca', 'opublikowany', 'seria',
+    'doi', 'lccn', 'pmid', 'pmc', 'bibcode', 'oclc', 'arxiv', 'jstor', 'ol', 'id', 'url', 'archiwum',
+    'zarchiwizowano', 'cytat', 'język', 'dostęp'];
+
+  // The names in |author=, |author2=, |last=/|first=, |last2=/|first2=…, in
+  // order, as "Imię Nazwisko". With a role, the editor's or translator's
+  // (|editor=, |editor-last=/|editor-first=, |editor2-last=…).
+  function citationNames(named, role) {
+    var whole = new RegExp('^' + (role || 'author') + '(\\d*)$');
+    var part = role
+      ? new RegExp('^' + role + '(\\d*)-(first|given|last|surname)(\\d*)$')
+      : /^(?:author(\d*)-)?(first|given|last|surname)(\d*)$/;
+    var byIndex = {};
+    Object.keys(named).forEach(function (k) {
+      var value = named[k];
+      if (!value) return;
+      var m = whole.exec(k);
+      var at, kind;
+      if (m) { at = m[1]; kind = 'full'; }
+      else if ((m = part.exec(k))) {
+        at = m[1] || m[3];
+        kind = m[2] === 'given' ? 'first' : m[2] === 'surname' ? 'last' : m[2];
+      } else return;
+      var n = Number(at || 1);
+      (byIndex[n] = byIndex[n] || {})[kind] = value;
+    });
+    return Object.keys(byIndex).map(Number).sort(function (a, b) { return a - b; }).map(function (n) {
+      var p = byIndex[n];
+      return p.full ? givenNameFirst(p.full) : [p.first, p.last].filter(Boolean).join(' ');
+    }).filter(Boolean);
+  }
+
+  // "Kowalski, Jan" (as the Internet Archive and many citations give it) as
+  // "Jan Kowalski". Only a plain one: a second comma, a digit ("1920-") or a
+  // long side may be anything else, and stays as written.
+  function givenNameFirst(name) {
+    var m = /^\s*([^,\d]+?)\s*,\s*([^,\d]+?)\s*$/.exec(name);
+    if (!m || m[1].split(/\s+/).length > 3 || m[2].split(/\s+/).length > 3) return name;
+    return m[2] + ' ' + m[1];
+  }
+
+  function toCytuj(parsed) {
+    var named = parsed.named;
+    var out = {};
+    function put(param, value) {
+      if (value && !out[param]) out[param] = value;
+    }
+    put('autor', citationNames(named, null).join('; ') || named.authors || named.vauthors);
+    put('redaktor', citationNames(named, 'editor').join('; '));
+    var translators = citationNames(named, 'translator');
+    if (translators.length) put('inni', translators.join('; ') + ' (tłum.)');
+    Object.keys(named).forEach(function (k) {
+      var value = named[k];
+      if (k === 'url-access') { put('dostęp', CYTUJ_ACCESS[value]); return; }
+      if (k === 'language') {
+        var code = /^([a-z]{2,3})(?:-[a-z0-9]+)*$/i.exec(value);
+        put('język', code ? code[1].toLowerCase() : '');
+        return;
+      }
+      var param = CYTUJ_PARAMS[k];
+      if (!param) return;
+      // A newspaper's name goes with the newspaper, whatever {{cite news}} called it.
+      if (k === 'work' && parsed.name === 'cite news' && !/\./.test(value)) param = 'czasopismo';
+      put(param, value);
+    });
+    var keys = Object.keys(out).sort(function (a, b) { return CYTUJ_ORDER.indexOf(a) - CYTUJ_ORDER.indexOf(b); });
+    return '{{Cytuj |' + keys.map(function (k) { return k + '=' + out[k]; }).join(' |') + '}}';
   }
 
   // ---- What was found, in one list ---------------------------------------
@@ -6516,10 +6645,11 @@
     return wrap;
   }
 
+  // The <ref> as it goes into the article, in the wiki's own templates.
   function refFor(item) {
-    if (!item.cite) return Promise.resolve(item.ref);
+    if (!item.cite) return Promise.resolve(localRef(item.ref));
     return completeHeldCitation(item.cite).then(function (citation) {
-      return item.refUrl ? withRefUrl(citation.ref, item.refUrl) : citation.ref;
+      return localRef(item.refUrl ? withRefUrl(citation.ref, item.refUrl) : citation.ref);
     });
   }
 
