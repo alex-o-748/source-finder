@@ -59,7 +59,11 @@ const HARD_TERMINATORS = "。！？؟۔।॥";
  */
 const ABBREVIATIONS = new Set(
   ("mr mrs ms dr prof st jr sr vs etc ca approx no nos fig figs vol vols " +
-    "pp ed eds inc ltd co corp cf al dept univ mt est ave rd"
+    "pp ed eds inc ltd co corp cf al dept univ mt est ave rd " +
+    // Polish ones that come before a name ("św. Jan", "gen. Sikorski",
+    // "(ang. Royal Navy)"). Not "r." or "w." (rok, wiek): they often end one.
+    "św gen płk ppłk kpt por mjr ks abp bp hr inż mgr im ul pl tzw np tj zob " +
+    "ang łac niem fr ros wł hiszp gr"
   ).split(" "),
 );
 
@@ -236,7 +240,7 @@ export function splitSentences(text: string): string[] {
     const ws = rest.match(/^[ \n\t]+/);
     if (!ws) continue;
     const after = rest.slice(ws[0].length);
-    if (!after || /^[A-ZÀ-ÞА-ЯΑ-Ω(“"'\d[]/.test(after)) {
+    if (!after || /^[\p{Lu}(“"'„«\d[]/u.test(after)) {
       out.push(text.slice(start, j + 1).trim());
       start = j + 1;
       i = j;
@@ -345,7 +349,7 @@ function endsSentence(masked: string, i: number): boolean {
   // A reference after the full stop closes a cited sentence, whatever the
   // next one starts with ("eMusement was…").
   if (cited && spaced) return true;
-  return spaced && /[A-ZÀ-ÞА-ЯΑ-Ω(“"'\d[*]/.test(masked[j]);
+  return spaced && /[\p{Lu}(“"'„«\d[*]/u.test(masked[j]);
 }
 
 /**

@@ -158,6 +158,10 @@
   //   summaries     edit summaries: insert (a <ref>), tag, remove (a sentence)
   //   toolPage      the tool's page, linked from the panel and the summaries
   //   unsourcedCategory  the wiki's category of articles with tags, if any
+  //   cnAliases     the templates that render <sup class="Template-Fact">, by
+  //                 normalised name, so the Nth tag in the wikitext is the Nth
+  //                 on the page; cnSpanAliases, those that wrap the claim.
+  //                 Unset: en.wikipedia's (CN_ALIASES, CN_SPAN_ALIASES).
   var EN_MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July',
     'August', 'September', 'October', 'November', 'December'];
 
@@ -197,9 +201,19 @@
         remove: 'Usunięto informację bez przypisu (za pomocą [[:en:User:Alaexis/CNfirmed|CNfirmed]])'
       },
       toolPage: 'en:User:Alaexis/CNfirmed',
-      unsourcedCategory: 'Kategoria:Artykuły z brakującymi przypisami'
+      unsourcedCategory: 'Kategoria:Artykuły z brakującymi przypisami',
+      // Szablon:Fakt and its redirects: the only templates there that render
+      // <sup class="Template-Fact">. Any of them can wrap the claim
+      // ({{Fakt|text}}), which then stays when the tag is replaced.
+      cnAliases: plFaktAliases(),
+      cnSpanAliases: plFaktAliases()
     }
   };
+
+  function plFaktAliases() {
+    return { 'fakt': true, 'weryfikuj': true, 'fact': true, 'potrzebny przypis': true,
+      'citation needed': true, 'wątpię': true };
+  }
 
   function wikiContent() {
     var own = WIKI_CONTENT[WIKI_CODE];
@@ -985,13 +999,16 @@
     for (var i = 0; i < text.length - 1; i++) {
       var ch = text[i];
       if (ch !== '.' && ch !== '!' && ch !== '?') continue;
+      // "St. Louis", "gen. Sikorski": not the end of a sentence.
+      if (ch === '.' && endsListedAbbreviation(text, i)) continue;
       var rest = text.slice(i + 1);
       var ws = rest.match(/^\s+/);
       if (!ws) continue;
       var afterWs = rest.slice(ws[0].length);
-      // Sentence boundary if next chunk starts with capital letter or
-      // open paren/quote — guards against abbreviations like "U.S." or "Dr.".
-      if (afterWs && /^[A-Z(“"]/.test(afterWs)) {
+      // Sentence boundary if next chunk starts with capital letter (in any
+      // script: Łódź, Émile) or open paren/quote — guards against
+      // abbreviations like "U.S." or "Dr.".
+      if (afterWs && /^[\p{Lu}(“"„«]/u.test(afterWs)) {
         lastBoundary = i;
       }
     }
@@ -1678,7 +1695,11 @@
   var HARD_TERMINATORS = '。！？؟۔।॥';
   var ABBREVIATIONS = {};
   ('mr mrs ms dr prof st jr sr vs etc ca approx no nos fig figs vol vols ' +
-   'pp ed eds inc ltd co corp cf al dept univ mt est ave rd').split(' ')
+   'pp ed eds inc ltd co corp cf al dept univ mt est ave rd ' +
+   // Polish ones that come before a name ("św. Jan", "gen. Sikorski",
+   // "(ang. Royal Navy)"). Not "r." or "w." (rok, wiek): they often end one.
+   'św gen płk ppłk kpt por mjr ks abp bp hr inż mgr im ul pl tzw np tj zob ' +
+   'ang łac niem fr ros wł hiszp gr').split(' ')
     .forEach(function (w) { ABBREVIATIONS[w] = true; });
 
   function endsAbbreviation(text, dot) {
@@ -1689,6 +1710,14 @@
     if (word.length === 1 && /\p{Lu}/u.test(word)) return true;
     if (text.charAt(i) === '.') return true;
     return !!ABBREVIATIONS[word.toLowerCase()];
+  }
+
+  // Only the words in ABBREVIATIONS, not initials or dotted acronyms, which
+  // end a sentence often enough ("…in the U.S. The…").
+  function endsListedAbbreviation(text, dot) {
+    var i = dot - 1;
+    while (i >= 0 && /[\p{L}\p{N}]/u.test(text.charAt(i))) i--;
+    return !!ABBREVIATIONS[text.slice(i + 1, dot).toLowerCase()];
   }
 
   function splitSentences(text) {
@@ -1714,7 +1743,7 @@
       var ws = rest.match(/^[ \n\t]+/);
       if (!ws) continue;
       var after = rest.slice(ws[0].length);
-      if (!after || /^[A-ZÀ-ÞА-ЯΑ-Ω(“"'\d[]/.test(after)) {
+      if (!after || /^[\p{Lu}(“"'„«\d[]/u.test(after)) {
         out.push(text.slice(start, j + 1).trim());
         start = j + 1;
         i = j;
@@ -1812,7 +1841,7 @@
     }
     if (j >= masked.length) return true;
     if (cited && spaced) return true;
-    return spaced && /[A-ZÀ-ÞА-ЯΑ-Ω(“"'\d[*]/.test(masked.charAt(j));
+    return spaced && /[\p{Lu}(“"'„«\d[*]/u.test(masked.charAt(j));
   }
 
   function taggedSentenceRange(wikitext, tagStart, tagEnd) {
@@ -2475,7 +2504,7 @@
           var inner = text.slice(i + 2, end - 2);
           var pipe = inner.indexOf('|');
           var name = normaliseTemplateName(pipe >= 0 ? inner.slice(0, pipe) : inner);
-          if (Object.prototype.hasOwnProperty.call(CN_ALIASES, name)) {
+          if (Object.prototype.hasOwnProperty.call(cnAliases(), name)) {
             out.push({ start: i, end: end });
           }
           i = end;
@@ -7295,6 +7324,10 @@
     'citation needed inline': true
   };
 
+  // This wiki's tag templates (see WIKI_CONTENT), else en.wikipedia's.
+  function cnAliases() { return wikiContent().cnAliases || CN_ALIASES; }
+  function cnSpanAliases() { return wikiContent().cnSpanAliases || CN_SPAN_ALIASES; }
+
   // The text a {{Citation needed span}} wraps: |text=, |1= or the first
   // unnamed argument.
   function spannedText(inner) {
@@ -7329,10 +7362,10 @@
           var inner = text.slice(i + 2, end - 2);
           var pipe = inner.indexOf('|');
           var name = normaliseTemplateName(pipe >= 0 ? inner.slice(0, pipe) : inner);
-          if (Object.prototype.hasOwnProperty.call(CN_ALIASES, name)) {
+          if (Object.prototype.hasOwnProperty.call(cnAliases(), name)) {
             if (count === n) {
               // {{Citation needed span}} wraps the claim itself: keep it.
-              var kept = CN_SPAN_ALIASES[name] ? spannedText(inner) : '';
+              var kept = cnSpanAliases()[name] ? spannedText(inner) : '';
               return {
                 replaced: true,
                 text: text.slice(0, i) + kept + replacement + text.slice(end),

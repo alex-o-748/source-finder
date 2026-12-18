@@ -115,6 +115,8 @@ const EXPOSED = [
   "trList",
   "wikiContent",
   "citationNeededTag",
+  "lastSentenceOf",
+  "splitSentences",
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any

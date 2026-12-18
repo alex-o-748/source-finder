@@ -79,3 +79,18 @@ test("extractWikilinks normalises targets and skips files and categories", () =>
     ["Eiffel Tower", "Paris"],
   );
 });
+
+test("splitSentences starts a sentence on any capital, and on „", () => {
+  assert.deepEqual(splitSentences("Budowę ukończono w 1887. Łódź stała się ośrodkiem. „Gazeta” o tym pisała."), [
+    "Budowę ukończono w 1887.",
+    "Łódź stała się ośrodkiem.",
+    "„Gazeta” o tym pisała.",
+  ]);
+});
+
+test("splitSentences does not split after Polish abbreviations before a name", () => {
+  assert.deepEqual(splitSentences("Pomnik gen. Sikorskiego stoi przy ul. Marszałkowskiej. Odsłonięto go w 1981."), [
+    "Pomnik gen. Sikorskiego stoi przy ul. Marszałkowskiej.",
+    "Odsłonięto go w 1981.",
+  ]);
+});
