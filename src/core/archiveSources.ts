@@ -1239,11 +1239,13 @@ export async function findArchiveCandidates(
   const searchFamily = async (queries: string[]): Promise<{ used: string[]; hits: ArchiveHit[] }> => {
     const used: string[] = [];
     const found = new Map<string, ArchiveHit>();
-    for (const query of queries) {
+    for (const [i, query] of queries.entries()) {
       used.push(query);
       let response: SearchResponse | null = null;
       try {
-        response = await client.fullTextSearch({ query, size: options.maxHits ?? 50 });
+        // The looser queries stand in for each other; only the strictest is
+        // worth asking again after an outage.
+        response = await client.fullTextSearch({ query, size: options.maxHits ?? 50, ...(i === 0 && { retryOutage: true }) });
       } catch (err) {
         funnel.errors.push(`search failed: ${(err as Error).message}`);
       }
