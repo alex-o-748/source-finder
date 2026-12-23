@@ -99,6 +99,7 @@ test("both ask a failed full-text search once more, for one more hit", async () 
     globalThis.fetch = (async (url: string) => {
       sizes.push(new URL(url).searchParams.get("hits_per_page")!);
       const status = statuses.shift()!;
+      if (status === 0) throw new TypeError("NetworkError when attempting to fetch resource.");
       return status === 200 ? Response.json({ response: { body: { hits: { total: 0, hits: [] } } } }) : new Response("{}", { status });
     }) as typeof fetch;
     let out: string;
@@ -119,6 +120,20 @@ test("both ask a failed full-text search once more, for one more hit", async () 
       assert.deepEqual(await run([...statuses], () => noWait.iaSearch('"1938"', 9)), want);
       assert.deepEqual(await run([...statuses], () => httpArchiveClient.fullTextSearch({ query: '"1938"', size: 9 })), want);
     }
+    // An outage is tried once more, and only when asked: a 502 without a CORS
+    // header reaches the browser as a network error (0 here).
+    for (const [statuses, want] of [
+      [[502, 200], { out: "ok", sizes: ["9", "10"] }],
+      [[0, 200], { out: "ok", sizes: ["9", "10"] }],
+      [[502, 502], { out: "Internet Archive: HTTP 502", sizes: ["9", "10"] }],
+      [[502, 400, 200], { out: "ok", sizes: ["9", "10", "11"] }],
+      [[404], { out: "Internet Archive: HTTP 404", sizes: ["9"] }],
+    ] as const) {
+      assert.deepEqual(await run([...statuses], () => noWait.iaSearch('"1938"', 9, true)), want);
+      assert.deepEqual(await run([...statuses], () => httpArchiveClient.fullTextSearch({ query: '"1938"', size: 9, retryOutage: true })), want);
+    }
+    assert.deepEqual((await run([502], () => noWait.iaSearch('"1938"', 9))).sizes, ["9"]);
+    assert.deepEqual((await run([502], () => httpArchiveClient.fullTextSearch({ query: '"1938"', size: 9 }))).sizes, ["9"]);
     // Live, the second and third tries wait 5 and 15 seconds.
     assert.deepEqual(SEARCH_RETRY_WAITS_MS, [5_000, 15_000]);
     const tries: number[] = [];
@@ -213,11 +228,14 @@ test("the user script's live flow matches the core's", async () => {
   // The word search alone; the librarian has its own test below.
   const eiffel = loadUserScript(
     { wgTitle: "Eiffel Tower", wgPageName: "Eiffel_Tower" },
-    { window: { cnfirmedArchiveLibrarian: false } },
+    { window: { cnfirmedArchiveLibrarian: false, cnfirmedArchiveRetryWait: 0 } },
   );
+  process.env.CNFIRMED_ARCHIVE_RETRY_WAIT = "0";
   const claim = CLAIMS[1];
   eiffel.setClaimContexts([{ claim, context: claim, section: null, links: [] }]);
 
+  const strictest = '"Eiffel Tower" "1889" "300" "gustave eiffel"';
+  const userQuery = (url: string) => new URL(url).searchParams.get("user_query") ?? "";
   const metadata: Record<string, unknown> = {
     eiffeltowerdescr00tiss: { metadata: { publisher: "Paris : Masson" } },
     guidetoparis1925: { metadata: { "access-restricted-item": "true" } },
@@ -225,18 +243,16 @@ test("the user script's live flow matches the core's", async () => {
   };
   const requested: string[] = [];
   const realFetch = globalThis.fetch;
-  let searches = 0;
   globalThis.fetch = (async (url: string) => {
     requested.push(String(url));
     const id = decodeURIComponent(String(url).split("/metadata/")[1] ?? "");
     if (id) return metadata[id] ? Response.json(metadata[id]) : new Response("", { status: 404 });
-    // The first search fails outright; the looser ones succeed.
-    return searches++ === 0 ? new Response("", { status: 503 }) : Response.json(SEARCH);
+    // The strictest search fails, and its retry too; the looser ones succeed.
+    return userQuery(String(url)) === strictest ? new Response("", { status: 503 }) : Response.json(SEARCH);
   }) as typeof fetch;
 
   try {
     const fromScript = await eiffel.findArchiveCandidates(0);
-    searches = 0;
     const fromCore = await findArchiveCandidates(
       { claim, context: claim, section: null, offset: 0, tag: "{{cn}}" },
       "Eiffel Tower",
@@ -248,10 +264,11 @@ test("the user script's live flow matches the core's", async () => {
       fromScript.candidates.map((c: { evidence: { identifier: string } }) => c.evidence.identifier),
       ["eiffeltowerdescr00tiss", "undatedpamphlet", "eiffeltower0000pezz"],
     );
-    const userQuery = (url: string) => new URL(url).searchParams.get("user_query") ?? "";
-    assert.equal(userQuery(requested[0]), '"Eiffel Tower" "1889" "300" "gustave eiffel"');
+    assert.equal(userQuery(requested[0]), strictest);
+    assert.equal(requested.filter((u) => userQuery(u) === strictest).length, 4, "asked twice by each");
   } finally {
     globalThis.fetch = realFetch;
+    delete process.env.CNFIRMED_ARCHIVE_RETRY_WAIT;
   }
 });
 

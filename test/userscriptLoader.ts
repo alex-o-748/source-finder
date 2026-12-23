@@ -39,6 +39,14 @@ const EXPOSED = [
   "iaCollapseCopies",
   "iaSearchUrl",
   "findArchiveCandidates",
+  "runBooks",
+  "maybeAutoWeb",
+  "hydrateArchiveCache",
+  "persistArchive",
+  "stageStates",
+  "claimStatus",
+  "drawSearched",
+  "drawClaimView",
   "archivePassageSummary",
   "anchorsOf",
   "anchorScoreOf",
@@ -134,6 +142,8 @@ export type UserScriptModule = Record<string, (...args: any[]) => any> & {
   limits: { plan: number; books: number; judge: number; booksEffort: string };
   setClaimContexts(value: unknown[]): void;
   setCnSups(value: unknown[]): void;
+  /** What each search holds, by claim: the live objects. */
+  getStates(): Record<"web" | "wiki" | "archive", Record<number, any>>;
   getClaimContexts(): { claim: string; context: string; section: string | null; links: string[] }[];
   storage: { getItem(k: string): string | null; setItem(k: string, v: string): void; length: number; key(n: number): string | null };
   /** The built-in message tables, by language. */
@@ -172,6 +182,7 @@ export function loadUserScript(
       limits: { plan: LIB_PLAN_MAX_TOKENS, books: LIB_BOOKS_MAX_TOKENS, judge: LIB_JUDGE_MAX_TOKENS, booksEffort: LIB_BOOKS_EFFORT },
       setClaimContexts: function (v) { claimContexts = v; },
       setCnSups: function (v) { cnSups = v; },
+      getStates: function () { return { web: state, wiki: wikiState, archive: archiveState }; },
       getClaimContexts: function () { return claimContexts; },
       storage: localStorage,
       messages: MESSAGES,

@@ -1311,6 +1311,9 @@
 
   function maybeAutoWeb(i) {
     if (autoWebConsidered[i]) return;
+    // A failed book search has not shown that the free searches have nothing.
+    var a = archiveState[i];
+    if (a && (a.status === 'error' || failedArchiveSearches(a.funnel))) return;
     autoWebConsidered[i] = true;
     var s = state[i];
     if (s && s.status !== 'idle') return;
@@ -3858,15 +3861,19 @@
   // fails with a 400: the search's backend now and then fails a query it
   // accepts, and archive.org then serves that failure for the same URL for
   // some 20 minutes. A different hits_per_page is a fresh search; the
-  // failures come in bursts, so each try waits a little longer. Mirrors
-  // searchWithRetry in src/core/internetArchive.ts.
+  // failures come in bursts, so each try waits a little longer.
+  // With `retryOutage`, a 5xx or a network error is also tried once more:
+  // archive.org's 502 page has no CORS header, so the browser reports it as a
+  // network error, with no status. Mirrors searchWithRetry in
+  // src/core/internetArchive.ts.
   var IA_RETRY_WAITS_MS = window.cnfirmedArchiveRetryWait === 0 ? [0, 0] : [5000, 15000];
 
-  function iaSearch(query, size) {
+  function iaSearch(query, size, retryOutage) {
     size = size || IA_MAX_HITS;
     function attempt(n) {
       return iaFetchJson(iaSearchUrl(query, size + n)).catch(function (err) {
-        if (err.status !== 400 || n >= IA_RETRY_WAITS_MS.length) throw err;
+        var outage = retryOutage && n === 0 && (!err.status || err.status >= 500);
+        if (!outage && (err.status !== 400 || n >= IA_RETRY_WAITS_MS.length)) throw err;
         return sleep(IA_RETRY_WAITS_MS[n]).then(function () { return attempt(n + 1); });
       });
     }
@@ -3954,11 +3961,13 @@
       var found = [];
       var seen = {};
       var chain = Promise.resolve();
-      queries.forEach(function (query) {
+      queries.forEach(function (query, q) {
         chain = chain.then(function () {
           if (found.length >= IA_ENOUGH_HITS) return;
           used.push(query);
-          return iaSearch(query)
+          // The looser queries stand in for each other; only the strictest is
+          // worth asking again after an outage.
+          return iaSearch(query, IA_MAX_HITS, q === 0)
             .catch(function (err) {
               funnel.errors.push('search failed: ' + err.message);
               return null;
@@ -4137,6 +4146,18 @@
     return p.seen + ' passage(s)' + (dropped.length ? ' → dropped: ' + dropped.join(', ') : '') + best;
   }
 
+  // How many of a claim's Archive searches (full text or catalogue) failed.
+  function failedArchiveSearches(funnel) {
+    return ((funnel && funnel.errors) || []).filter(function (e) {
+      return /^(?:search failed|shelf search failed|catalogue): /.test(e);
+    }).length;
+  }
+
+  // No book, but not every search was answered: that is not "no book matches".
+  function archiveIncomplete(a) {
+    return !(a.candidates || []).length && failedArchiveSearches(a.funnel) > 0;
+  }
+
   function runArchiveStage(index, retry) {
     var current = archiveState[index];
     if (current && (current.status === 'done' || (current.status === 'error' && !retry))) {
@@ -4158,6 +4179,11 @@
         r.funnel, r.candidates);
       console.log('[CNfirmed] Internet Archive claim', index, 'passages:',
         archivePassageSummary(r.funnel.passages));
+      if (archiveIncomplete(r)) {
+        archiveState[index] = { status: 'error', incomplete: failedArchiveSearches(r.funnel), funnel: r.funnel };
+        renderPanel(index);
+        return archiveState[index];
+      }
       archiveState[index] = { status: 'done', candidates: r.candidates, funnel: r.funnel };
       persistArchive();
       renderPanel(index);
@@ -4179,7 +4205,12 @@
       var raw = localStorage.getItem(archiveCacheKey);
       if (!raw) return;
       var parsed = JSON.parse(raw);
-      if (parsed && typeof parsed === 'object') archiveState = dropPickedResults(parsed);
+      if (!parsed || typeof parsed !== 'object') return;
+      archiveState = dropPickedResults(parsed);
+      // Saved as "no book" before failed searches were told apart: search again.
+      Object.keys(archiveState).forEach(function (k) {
+        if (archiveIncomplete(archiveState[k])) delete archiveState[k];
+      });
     } catch (e) { /* ignore */ }
   }
 
@@ -6536,6 +6567,8 @@
           text: items[0].tier === 'partial' ? tr('Nothing supports the whole claim yet.')
             : trn('No confirmed source yet. {n} lead to check.', 'No confirmed source yet. {n} leads to check.', items.length)
         };
+      } else if (st.wiki === 'error' || st.books === 'error' || st.web === 'error') {
+        headline = { text: tr('No source found yet, but a search failed.') };
       } else {
         headline = { text: st.web === 'done' ? tr('Nothing found for this claim.') : tr('Nothing on Wikipedia or in books.') };
       }
@@ -6750,10 +6783,12 @@
         ? trn('Checking {n} book against the claim…', 'Checking {n} books against the claim…', (a.candidates || []).length)
         : tr('Searching digitised books…'), null, null, funnel));
     } else if (st.books === 'error') {
-      section.appendChild(sourceRow(BOOKS, 'Internet Archive', 'error', tr('Failed: {error}', { error: a.error }), RETRY,
+      section.appendChild(sourceRow(BOOKS, 'Internet Archive', 'error', a.incomplete
+        ? trn('Book search incomplete: {n} search failed', 'Book search incomplete: {n} searches failed', a.incomplete)
+        : tr('Failed: {error}', { error: a.error }), RETRY,
         function () {
           runBooks(i, true).then(function () { renderPanel(i); });
-        }));
+        }, funnel));
     } else if (st.books === 'done' && a.check && a.check.status === 'error') {
       section.appendChild(sourceRow(BOOKS, 'Internet Archive', 'error',
         trn('Found {n} book, but the check failed: {error}', 'Found {n} books, but the check failed: {error}',
@@ -6766,8 +6801,10 @@
       if (b && b.partial) bookParts.push(tr('{n} in part', { n: b.partial }));
       if (b && b.rejected) bookParts.push(trn('{n} doesn’t state it', '{n} don’t state it', b.rejected));
       if (b && b.unclear) bookParts.push(tr('{n} unclear', { n: b.unclear }));
+      var failed = failedArchiveSearches(a.funnel);
       section.appendChild(sourceRow(BOOKS, 'Internet Archive', 'done', b && b.total
-        ? countLine(trn('{n} book', '{n} books', b.total), bookParts)
+        ? countLine(trn('{n} book', '{n} books', b.total), bookParts) +
+          (failed ? ' · ' + trn('{n} search failed', '{n} searches failed', failed) : '')
         : tr('No book matches the claim'), null, null, funnel));
     } else {
       section.appendChild(sourceRow(BOOKS, 'Internet Archive', 'idle', tr('Not searched yet'), tr('Search'), function () {
@@ -7773,6 +7810,7 @@
         other: 'Brak potwierdzonego źródła. {n} tropu do sprawdzenia.'
       },
       'Nothing found for this claim.': 'Nie znaleziono niczego dla tego stwierdzenia.',
+      'No source found yet, but a search failed.': 'Nie znaleziono jeszcze źródła, ale jedno z wyszukiwań się nie powiodło.',
       'Nothing on Wikipedia or in books.': 'Nic w Wikipedii ani w książkach.',
       'Tag it so others can look': 'Oznacz je, aby inni mogli poszukać',
       'Adds {tag} after this text, in the section editor, for you to review and save.':
@@ -7853,7 +7891,19 @@
         many: 'Znaleziono {n} książek, ale sprawdzenie nie powiodło się: {error}',
         other: 'Znaleziono {n} książki, ale sprawdzenie nie powiodło się: {error}'
       },
+      'Book search incomplete: {n} search failed': {
+        one: 'Wyszukiwanie książek niepełne: {n} zapytanie nie powiodło się',
+        few: 'Wyszukiwanie książek niepełne: {n} zapytania nie powiodły się',
+        many: 'Wyszukiwanie książek niepełne: {n} zapytań nie powiodło się',
+        other: 'Wyszukiwanie książek niepełne: {n} zapytania nie powiodło się'
+      },
       '{n} unclear': '{n} niejasne',
+      '{n} search failed': {
+        one: '{n} zapytanie nie powiodło się',
+        few: '{n} zapytania nie powiodły się',
+        many: '{n} zapytań nie powiodło się',
+        other: '{n} zapytania nie powiodło się'
+      },
       '{n} book': {
         one: '{n} książka',
         few: '{n} książki',

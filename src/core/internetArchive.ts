@@ -56,6 +56,8 @@ export interface SearchRequest {
    */
   query: string;
   size: number;
+  /** Also try once more after a 5xx or a network error, not only a 400. */
+  retryOutage?: boolean;
 }
 
 export interface ArchiveClient {
@@ -132,6 +134,10 @@ export const SEARCH_RETRY_WAITS_MS = [5_000, 15_000];
  * minutes (checked live, 2026-10): asking again is the same failure, a
  * different `hits_per_page` is a fresh search. The failures come in bursts,
  * so each try waits a little longer.
+ *
+ * With `retryOutage`, a 5xx or a network error on the first try is also asked
+ * once more. A search can run for most of a minute before a 502, so this is
+ * only for the queries worth the wait.
  */
 export async function searchWithRetry(
   request: SearchRequest,
@@ -142,7 +148,9 @@ export async function searchWithRetry(
     try {
       return await search({ ...request, size: request.size + attempt });
     } catch (err) {
-      if ((err as { status?: number }).status !== 400 || attempt >= waitsMs.length) throw err;
+      const status = (err as { status?: number }).status;
+      const outage = request.retryOutage && attempt === 0 && waitsMs.length > 0 && (!status || status >= 500);
+      if (!outage && (status !== 400 || attempt >= waitsMs.length)) throw err;
       if (waitsMs[attempt] > 0) await new Promise((r) => setTimeout(r, waitsMs[attempt]));
     }
   }
