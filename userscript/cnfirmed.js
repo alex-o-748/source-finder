@@ -158,7 +158,10 @@
   //   summaries     edit summaries: insert (a <ref>), tag, remove (a sentence)
   //   toolPage      the tool's page, linked from the panel and the summaries
   //   unsourcedCategory  the wiki's category of articles with tags, if any
-  //   cnAliases     the templates that render <sup class="Template-Fact">, by
+  //   cnLabels      what a tag asking for a source says on the page, for a wiki
+  //                 where other templates render <sup class="Template-Fact">
+  //                 too (see isCitationTag). Unset: every such <sup> counts.
+  //   cnAliases     the templates that render a tag the page counts, by
   //                 normalised name, so the Nth tag in the wikitext is the Nth
   //                 on the page; cnSpanAliases, those that wrap the claim.
   //                 Unset: en.wikipedia's (CN_ALIASES, CN_SPAN_ALIASES).
@@ -190,6 +193,15 @@
     en: (function () {
       var c = enWikiContent('[[User:Alaexis/CNfirmed|CNfirmed]]');
       c.unsourcedCategory = 'Category:All articles with unsourced statements';
+      // The labels of the templates in CN_ALIASES: keep the two in step.
+      c.cnLabels = {
+        'citation needed': true, 'cn': true, 'paragraph citation needed': true,
+        'medical citation needed': true, 'scientific citation needed': true,
+        'additional citation(s) needed': true, 'better source needed': true,
+        'non-primary source needed': true, 'non-primary sources needed': true,
+        'non-tertiary source needed': true, 'independent source needed': true,
+        'needs independent confirmation': true
+      };
       return c;
     })(),
     // Szablon:Fakt takes the month as |data=RRRR-MM.
@@ -758,9 +770,7 @@
       return;
     }
 
-    cnSups = Array.prototype.slice.call(
-      document.querySelectorAll('sup.Template-Fact')
-    );
+    cnSups = findCitationTags(document);
     if (cnSups.length) insertBadges();
 
     // A page without tags gets its two links and nothing else, until one is
@@ -775,6 +785,24 @@
         console.error('[CNfirmed] failed to load:', err);
       });
   });
+
+  // The rendered tags that ask for a source. The class alone does not say so:
+  // on en.wikipedia {{Copy edit inline}}, {{Quantify}}, {{Failed verification
+  // span}} and others carry Template-Fact too, so the tag's label decides.
+  function findCitationTags(root) {
+    return Array.prototype.filter.call(
+      root.querySelectorAll('sup.Template-Fact'), isCitationTag
+    );
+  }
+
+  function isCitationTag(sup) {
+    var labels = wikiContent().cnLabels;
+    if (!labels) return true;
+    // "[citation needed]", with no-break and hair spaces in some.
+    var label = (sup.textContent || '').replace(/[\[\]]/g, '')
+      .replace(/\s+/g, ' ').trim().toLowerCase();
+    return Object.prototype.hasOwnProperty.call(labels, label);
+  }
 
   function addPickToolLink() {
     if (!mw.util || typeof mw.util.addPortletLink !== 'function') return;
@@ -1175,7 +1203,7 @@
           at.setStart(node, o);
           return { at: at, cites: cites, tag: -1 };
         }
-      } else if (node.nodeType === 1 && node.matches('sup.Template-Fact')) {
+      } else if (node.nodeType === 1 && cnSups.indexOf(node) !== -1) {
         return { at: at, cites: cites, tag: cnSups.indexOf(node) };
       } else if (node.nodeType === 1 && node.matches('sup.reference')) {
         cites.push(node.textContent.trim());
@@ -7421,8 +7449,8 @@
     showEditBanner(message, kind);
   }
 
-  // Every en.wikipedia template that renders as <sup class="Template-Fact">,
-  // with its redirects: the page finds tags by that class, so the wikitext
+  // Every en.wikipedia template that renders a tag isCitationTag accepts, with
+  // its redirects: the page finds tags by class and label, so the wikitext
   // side must count the same set or the Nth tag is the wrong one (or none).
   // Not only {{Citation needed}}: {{Better source needed}}, {{Citation needed
   // span}} and the other sourcing tags below render the same way. Compared
@@ -7479,8 +7507,28 @@
     'primary inline': true, 'npsn': true, 'psi': true, 'non primary source needed': true,
     'secondary source needed': true, 'primary src inline': true, 'primarysourceinline': true,
     'ssn': true,
-    // {{Third-party inline}}
-    'third party inline': true
+    // {{Independent source inline}} (was {{Third-party inline}}) and its redirects
+    'independent source inline': true, 'independent source needed': true,
+    'third party inline': true, 'third party source': true, 'third party source inline': true,
+    'third party source needed': true, 'thirdparty inline': true, 'thirdpartyinline': true,
+    '3rd party inline': true, '3p in': true, '3p inline': true, '3pi': true, '3pin': true,
+    '3pinline': true, 'inline 3p': true,
+    // {{Needs independent confirmation}} and its redirect
+    'needs independent confirmation': true, 'independent confirmation needed': true,
+    // {{Tertiary source inline}}, {{Tertiary source}} and their redirects
+    'tertiary source inline': true, 'tertiarysourceinline': true, 'ntsn': true,
+    'non tertiary source needed': true, 'tertiary source': true, 'tertiary': true,
+    // {{Scientific citation needed}} and its redirects
+    'scientific citation needed': true, 'scientific source needed': true, 'scicn': true,
+    // {{Medical citation needed span}} and its redirects
+    'medical citation needed span': true, 'mcn span': true, 'mcns': true,
+    // {{Citation needed paragraph}} and its redirects
+    'citation needed paragraph': true, 'paragraph citation needed': true, 'cn para': true,
+    'cnp': true,
+    // {{Better source needed example}} and its redirects
+    'better source needed example': true, 'better source example': true, 'bsex': true,
+    // {{Citation needed in table}}, {{Cần chú thích}}
+    'citation needed in table': true, 'cần chú thích': true
   };
 
   // The aliases above that wrap the claim's text instead of following it.
@@ -7488,14 +7536,15 @@
     'citation needed span': true, 'fact span': true, 'cn span': true, 'citation span': true,
     'cns': true, 'cnspan': true, 'ctn span': true, 'cit span': true, 'cspan': true,
     'citations needed span': true, 'refsou': true, 'cite needed span': true,
-    'citation needed inline': true
+    'citation needed inline': true,
+    'medical citation needed span': true, 'mcn span': true, 'mcns': true
   };
 
   // This wiki's tag templates (see WIKI_CONTENT), else en.wikipedia's.
   function cnAliases() { return wikiContent().cnAliases || CN_ALIASES; }
   function cnSpanAliases() { return wikiContent().cnSpanAliases || CN_SPAN_ALIASES; }
 
-  // The text a {{Citation needed span}} wraps: |text=, |1= or the first
+  // The text a {{Citation needed span}} or its like wraps: |text=, |1= or the first
   // unnamed argument.
   function spannedText(inner) {
     var parsed = parseTemplateBody(inner);

@@ -20,6 +20,7 @@ const EXPOSED = [
   "indexWikiArticle",
   "findWikiCandidates",
   "citationNeededOffsets",
+  "findCitationTags",
   "stripWikitext",
   "refToSource",
   "iaClaimTerms",
